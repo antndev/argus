@@ -99,8 +99,9 @@ With `persistent` every agent keeps one WebSocket open to each node and the inte
 external node. Agents still report at their `interval`, but the nodes pass on every new report, alert and setting
 at once instead of waiting for the next sync. A dropped connection is rebuilt on its own, with pauses that grow up to
 32 seconds between attempts; until then reports and syncs go by request as with `interval`, so nothing is lost and
-no alert fires just because a connection dropped. Host and node alerts still need 90 and 60 seconds without any
-data. Both modes use the same paths (`/api/v1/ingest`, `/api/v1/sync`), so a reverse proxy needs no change as long
+no alert fires just because a connection dropped. A sync that gets no answer over the open connection within 10
+seconds counts as dropped, so a connection that died silently, for example when the router gets a new public address,
+is replaced long before the node alert. Host and node alerts still need 90 and 60 seconds without any data. Both modes use the same paths (`/api/v1/ingest`, `/api/v1/sync`), so a reverse proxy needs no change as long
 as it passes WebSocket upgrades, which Caddy does by default.
 
 Run the node behind a reverse proxy that terminates TLS. With one name for both nodes a plain

@@ -22,6 +22,7 @@ use crate::{App, db, log};
 const SAMPLE_LIMIT: usize = 50_000;
 const MAX_PAYLOAD: usize = 64 * 1024 * 1024;
 const INTERVAL: Duration = Duration::from_secs(15);
+const STREAM_TIMEOUT: Duration = Duration::from_secs(10);
 const OFFSET_MS: i64 = 5_000;
 const SETTLE: Duration = Duration::from_millis(500);
 
@@ -239,7 +240,7 @@ fn exchange(url: &str, token: &str, payload: &SyncPayload) -> Result<SyncPayload
 fn stream_exchange(link: &mut Link, url: &str, peer: &Peer, payload: &SyncPayload) -> Result<SyncPayload, String> {
     let lost = link.connected() || link.failures() == 0;
     let body = serde_json::to_vec(payload).map_err(|e| e.to_string())?;
-    match link.request(&format!("{}/api/v1/sync", url.trim_end_matches('/')), &peer.token, body, Duration::from_secs(60)) {
+    match link.request(&format!("{}/api/v1/sync", url.trim_end_matches('/')), &peer.token, body, STREAM_TIMEOUT) {
         Ok(reply) => {
             if !lost {
                 log("persistent connection to the external node is back");
