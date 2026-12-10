@@ -53,7 +53,7 @@ pub fn AlertsPage() -> impl IntoView {
             <div class="sec-head">
                 <h2>"Active"</h2>
             </div>
-            <AlertList/>
+            <AlertList acknowledge=true/>
         </section>
         <section>
             <div class="sec-head">

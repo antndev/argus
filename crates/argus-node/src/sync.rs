@@ -108,8 +108,12 @@ pub fn merge(app: &App, mut payload: SyncPayload, initiator: bool) {
         let mut db = app.db();
         let alerts: HashMap<String, Alert> = db::alerts(&db).into_iter().map(|a| (a.key.clone(), a)).collect();
         for alert in &payload.alerts {
+            let local = alerts.get(&alert.key).filter(|local| local.fired_at == alert.fired_at);
             if newer(alerts.get(&alert.key), alert, |a| a.updated) {
-                let _ = db::save_alert(&db, alert);
+                let acked = alert.acked.or(local.and_then(|local| local.acked));
+                let _ = db::save_alert(&db, &Alert { acked, ..alert.clone() });
+            } else if let Some(local) = local.filter(|local| local.acked.is_none() && alert.acked.is_some()) {
+                let _ = db::save_alert(&db, &Alert { acked: alert.acked, ..local.clone() });
             }
         }
         for message in &payload.messages {
@@ -395,6 +399,23 @@ mod tests {
         })
         .await
         .expect("client");
+    }
+
+    #[test]
+    fn acknowledgements_survive_newer_updates_from_the_owner() {
+        let home = app(true);
+        let vps = app(false);
+        let firing = Alert { key: "k".into(), state: AlertState::Firing, fired_at: Some(5), ..Default::default() };
+        db::save_alert(&home.db(), &Alert { acked: Some(9), updated: 9, ..firing.clone() }).expect("acked");
+        db::save_alert(&vps.db(), &Alert { detail: "newer".into(), updated: 20, ..firing.clone() }).expect("owner");
+        merge(&home, build(&vps, 30, 0, true), true);
+        let merged = db::alerts(&home.db()).pop().expect("alert");
+        assert_eq!((merged.detail.as_str(), merged.acked), ("newer", Some(9)));
+        merge(&vps, build(&home, 30, 0, false), false);
+        assert_eq!(db::alerts(&vps.db()).pop().expect("alert").acked, Some(9));
+        db::save_alert(&vps.db(), &Alert { fired_at: Some(50), updated: 60, ..firing }).expect("new incident");
+        merge(&home, build(&vps, 70, 0, true), true);
+        assert_eq!(db::alerts(&home.db()).pop().expect("alert").acked, None);
     }
 
     #[test]

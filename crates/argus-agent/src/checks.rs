@@ -51,7 +51,7 @@ fn describe(check: &Check, result: CheckResult) -> CheckResult {
         CheckKind::FileAge { path, .. } => ("file_age", path.display().to_string()),
         CheckKind::Exec { command, .. } => ("exec", command.join(" ")),
     };
-    CheckResult { name: check.name.clone(), kind: kind.into(), target, ..result }
+    CheckResult { name: check.name.clone(), kind: kind.into(), target, severity: check.severity, ..result }
 }
 
 fn timeout(check: &Check) -> Duration {
@@ -423,7 +423,7 @@ mod tests {
     fn tcp_and_check_metadata() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().expect("address").port();
-        let check = Check { name: "Local".into(), kind: CheckKind::Tcp { host: "127.0.0.1".into(), port, timeout: Duration::from_secs(2) } };
+        let check = Check { name: "Local".into(), severity: None, kind: CheckKind::Tcp { host: "127.0.0.1".into(), port, timeout: Duration::from_secs(2) } };
         let result = run_all(std::slice::from_ref(&check)).remove(0);
         assert_eq!((result.status, result.kind.as_str(), result.target), (CheckStatus::Ok, "tcp", format!("127.0.0.1:{port}")));
         assert!(result.latency_ms.is_some());

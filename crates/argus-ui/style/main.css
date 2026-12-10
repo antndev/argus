@@ -412,6 +412,9 @@ h3 {
 
 .seg button {
   position: relative;
+  display: inline-grid;
+  justify-items: center;
+  align-content: center;
   height: 24px;
   padding: 0 10px;
   border-radius: 4px;
@@ -429,6 +432,18 @@ h3 {
 .seg button[aria-pressed="true"] {
   color: var(--text);
   font-weight: 500;
+}
+
+.seg button::after {
+  content: attr(data-text);
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  font-weight: 500;
+}
+
+.seg button:focus-visible {
+  outline-offset: -2px;
 }
 
 .page {

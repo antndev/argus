@@ -51,7 +51,7 @@ pub struct App {
     pub hosts: RwLock<BTreeMap<String, HostSnapshot>>,
     pub failures: Mutex<HashMap<String, u32>>,
     pub services: Mutex<BTreeMap<String, ServiceStatus>>,
-    held: Mutex<(i64, Vec<(Alert, bool)>)>,
+    held: Mutex<(i64, Vec<(Alert, notify::Notice)>)>,
     pub peer: Mutex<PeerState>,
     wake: Mutex<Option<Sender<()>>>,
     queue: Mutex<Option<Sender<Message>>>,
@@ -168,7 +168,7 @@ impl App {
         lock(&self.peer)
     }
 
-    pub fn held(&self) -> MutexGuard<'_, (i64, Vec<(Alert, bool)>)> {
+    pub fn held(&self) -> MutexGuard<'_, (i64, Vec<(Alert, notify::Notice)>)> {
         lock(&self.held)
     }
 
@@ -279,13 +279,20 @@ impl App {
     pub fn store_report(&self, mut report: Report, now: i64) {
         report.time = now;
         let host = report.host.id.clone();
-        let (standalone, own): (Vec<CheckResult>, Vec<CheckResult>) = report.checks.drain(..).partition(|c| c.name.starts_with(SERVICE_PREFIX));
+        let config = self.config();
+        let (standalone, mut own): (Vec<CheckResult>, Vec<CheckResult>) = report.checks.drain(..).partition(|c| c.name.starts_with(SERVICE_PREFIX));
+        let central = config.shared.checks.get(&host);
+        for check in &mut own {
+            let configured = central.and_then(|checks| checks.iter().find(|c| c.name == check.name)).and_then(|c| c.severity);
+            check.severity = configured.or(check.severity);
+        }
         report.checks = own;
         {
             let mut failures = lock(&self.failures);
             let mut services = lock(&self.services);
             for mut check in standalone {
                 check.name = check.name.trim_start_matches(SERVICE_PREFIX).to_string();
+                check.severity = config.shared.services.iter().find(|s| s.check.name == check.name).and_then(|s| s.check.severity);
                 let key = format!("{SERVICES_HOST}|{}", check.name);
                 if check.status == CheckStatus::Ok {
                     failures.remove(&key);
@@ -441,6 +448,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/v1/series", get(api::series))
         .route("/api/v1/events", get(api::events))
         .route("/api/v1/events/clear", post(api::clear_history))
+        .route("/api/v1/alerts/ack", post(api::acknowledge))
         .route("/api/v1/rules", get(api::rules))
         .route("/api/v1/config", get(api::get_config))
         .route("/api/v1/config", put(api::put_config))

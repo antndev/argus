@@ -38,6 +38,7 @@ port = 25565
 name = "DNS"
 type = "ping"
 host = "1.1.1.1"
+severity = "warning"                            # optional, a failure alerts as a warning instead of critical
 
 [[checks]]
 name = "Database dumps"

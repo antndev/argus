@@ -282,6 +282,19 @@ that is reachable from outside. Settings, Notifications shows which messages wer
 set, the node sends a short all clear at that interval so a broken path shows up within a day. A phone that ends its
 subscription is removed automatically and logged.
 
+### Reminders and acknowledging
+
+Every alert sends one push when it fires and one when it resolves. With `shared.push.repeat`, for example
+`"repeat": { "critical": "1h" }` (Settings, Notifications), the push repeats while an alert of that severity keeps
+firing, at least 5 minutes apart; warnings stay quiet unless `warning` is set too. Reminders that are due together
+arrive as one message, only the node that owns the alert sends them, and the time of the last push is stored with the
+alert, so a restart neither repeats nor loses one. Acknowledge an alert on the Alerts page to stop its reminders until
+it resolves; the acknowledgement reaches the other node with the next sync.
+
+A failing check alerts as critical. Set `severity = "warning"` on a check in the agent config, on a central check or
+on a service to make its failures warnings. When you start using `repeat` or a check `severity` in the shared settings,
+update the external node before the internal node, older nodes reject the unknown fields.
+
 ## ZeroByte integration
 
 Configured under Settings, ZeroByte or in the `zerobyte` block. Argus only reads and receives, it never

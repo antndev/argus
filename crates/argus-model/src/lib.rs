@@ -153,6 +153,8 @@ pub struct CheckResult {
     pub message: String,
     pub latency_ms: Option<f64>,
     pub value: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub severity: Option<Severity>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -191,6 +193,9 @@ pub struct Alert {
     pub resolved_at: Option<i64>,
     pub notified_fire: bool,
     pub notified_resolve: bool,
+    pub notified_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub acked: Option<i64>,
     pub owner: String,
     pub updated: i64,
 }
@@ -380,6 +385,8 @@ pub struct SeriesData {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Check {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub severity: Option<Severity>,
     #[serde(flatten)]
     pub kind: CheckKind,
 }

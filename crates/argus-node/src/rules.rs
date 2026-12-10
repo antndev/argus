@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use argus_model::{Alert, AlertState, BackupSchedule, BackupState, CheckStatus, Event, HostSnapshot, Limit, Metric, RuleInfo, SERVICES_HOST, Severity};
 
 use crate::config::{Config, Rule};
+use crate::notify::Notice;
 use crate::util::{MINUTE, SECOND, duration_text, glob, matches_hosts, random_id};
 use crate::{App, db, notify};
 
@@ -91,6 +92,19 @@ fn metric_conditions(app: &App, snapshot: &HostSnapshot) -> Vec<Condition> {
     conditions
 }
 
+fn check_alert(status: CheckStatus, failed: u32, ongoing: Option<&Alert>, name: &str, severity: Severity) -> Option<(Severity, String)> {
+    match (status, ongoing) {
+        (CheckStatus::Failed, _) if failed >= CHECK_FAILURES => Some((severity, format!("{name} failing"))),
+        (CheckStatus::Failed, Some(alert)) => Some((alert.severity, alert.title.clone())),
+        (CheckStatus::Warning, _) if failed >= CHECK_FAILURES => Some((Severity::Warning, format!("{name} degraded"))),
+        _ => None,
+    }
+}
+
+fn last_notice(alert: &Alert) -> i64 {
+    if alert.notified_at > 0 { alert.notified_at } else { alert.fired_at.unwrap_or(alert.since) }
+}
+
 fn service_conditions(app: &App, now: i64, active: &HashMap<String, Alert>) -> Vec<Condition> {
     let config = app.config();
     let known = app.services.lock().unwrap_or_else(|p| p.into_inner()).clone();
@@ -98,23 +112,19 @@ fn service_conditions(app: &App, now: i64, active: &HashMap<String, Alert>) -> V
     let mut conditions = Vec::new();
     for service in &config.shared.services {
         let name = &service.check.name;
+        let severity = service.check.severity.unwrap_or(Severity::Critical);
         let Some(status) = known.get(name).filter(|s| now - s.last_seen < 3 * MINUTE) else {
             if now - app.started >= 3 * MINUTE {
                 let detail = known
                     .get(name)
                     .map_or("No agent has run it yet".to_string(), |s| format!("Last run by {} {} ago", s.runner, duration_text(now - s.last_seen)));
-                conditions.push(Condition::new(SERVICES_HOST, "check", name, Severity::Critical, format!("{name} not checked"), detail));
+                conditions.push(Condition::new(SERVICES_HOST, "check", name, severity, format!("{name} not checked"), detail));
             }
             continue;
         };
         let failed = failures.get(&format!("{SERVICES_HOST}|{name}")).copied().unwrap_or(0);
         let ongoing = active.get(&format!("{SERVICES_HOST}|check|{name}"));
-        let (severity, title) = match (status.check.status, ongoing) {
-            (CheckStatus::Failed, _) if failed >= CHECK_FAILURES => (Severity::Critical, format!("{name} failing")),
-            (CheckStatus::Failed, Some(alert)) => (alert.severity, alert.title.clone()),
-            (CheckStatus::Warning, _) if failed >= CHECK_FAILURES => (Severity::Warning, format!("{name} degraded")),
-            _ => continue,
-        };
+        let Some((severity, title)) = check_alert(status.check.status, failed, ongoing, name, severity) else { continue };
         conditions.push(Condition::new(SERVICES_HOST, "check", name, severity, title, status.check.message.clone()));
     }
     conditions
@@ -128,12 +138,7 @@ fn inventory_conditions(app: &App, snapshot: &HostSnapshot, active: &HashMap<Str
     for check in &report.checks {
         let failed = failures.get(&format!("{host}|{}", check.name)).copied().unwrap_or(0);
         let ongoing = active.get(&format!("{host}|check|{}", check.name));
-        let (severity, title) = match (check.status, ongoing) {
-            (CheckStatus::Failed, _) if failed >= CHECK_FAILURES => (Severity::Critical, format!("{} failing", check.name)),
-            (CheckStatus::Failed, Some(alert)) => (alert.severity, alert.title.clone()),
-            (CheckStatus::Warning, _) if failed >= CHECK_FAILURES => (Severity::Warning, format!("{} degraded", check.name)),
-            _ => continue,
-        };
+        let Some((severity, title)) = check_alert(check.status, failed, ongoing, &check.name, check.severity.unwrap_or(Severity::Critical)) else { continue };
         conditions.push(Condition::new(host, "check", &check.name, severity, title, check.message.clone()));
     }
     drop(failures);
@@ -325,7 +330,8 @@ fn rank(alert: &Alert) -> u8 {
 
 fn reconcile(app: &App, now: i64, conditions: Vec<Condition>, hosts: &HashSet<String>, keys: &HashSet<String>) {
     let me = app.config().name().to_string();
-    let mut changes: Vec<(Alert, bool)> = Vec::new();
+    let repeat = app.config().shared.push.as_ref().map(|push| push.repeat.clone()).unwrap_or_default();
+    let mut changes: Vec<(Alert, Notice)> = Vec::new();
     let mut transitions: Vec<(Alert, bool)> = Vec::new();
     let mut saved = false;
     {
@@ -347,6 +353,7 @@ fn reconcile(app: &App, now: i64, conditions: Vec<Condition>, hosts: &HashSet<St
             });
             if alert.state == AlertState::Firing && condition.severity > alert.severity {
                 alert.notified_fire = false;
+                alert.acked = None;
                 transitions.push((Alert { severity: condition.severity, title: condition.title.clone(), ..alert.clone() }, true));
             }
             alert.severity = condition.severity;
@@ -360,7 +367,14 @@ fn reconcile(app: &App, now: i64, conditions: Vec<Condition>, hosts: &HashSet<St
             }
             if alert.state == AlertState::Firing && !alert.notified_fire {
                 alert.notified_fire = true;
-                changes.push((alert.clone(), true));
+                alert.notified_at = now;
+                changes.push((alert.clone(), Notice::Fired));
+            } else if alert.state == AlertState::Firing
+                && alert.acked.is_none()
+                && repeat.every(alert.severity).is_some_and(|every| now - last_notice(&alert) >= every)
+            {
+                alert.notified_at = now;
+                changes.push((alert.clone(), Notice::Reminder));
             }
             if previous != Some(&alert) {
                 alert.owner = me.clone();
@@ -389,7 +403,7 @@ fn reconcile(app: &App, now: i64, conditions: Vec<Condition>, hosts: &HashSet<St
             resolved.updated = now;
             if resolved.notified_fire && !resolved.notified_resolve {
                 resolved.notified_resolve = true;
-                changes.push((resolved.clone(), false));
+                changes.push((resolved.clone(), Notice::Resolved));
             }
             transitions.push((resolved.clone(), false));
             saved |= db::save_alert(&db, &resolved).is_ok();
@@ -402,7 +416,8 @@ fn reconcile(app: &App, now: i64, conditions: Vec<Condition>, hosts: &HashSet<St
     let note = notify::send_changes(app, &changes, now);
     let db = app.db();
     for (alert, fired) in transitions {
-        let note = if changes.iter().any(|(a, f)| a.key == alert.key && *f == fired) { note.clone() } else { "nothing sent".to_string() };
+        let notice = if fired { Notice::Fired } else { Notice::Resolved };
+        let note = if changes.iter().any(|(a, n)| a.key == alert.key && *n == notice) { note.clone() } else { "nothing sent".to_string() };
         let event = Event {
             id: random_id(12),
             time: now,
@@ -701,6 +716,68 @@ mod tests {
         let all = alerts(&app);
         assert_eq!(all["h|container|minecraft"].severity, Severity::Critical);
         assert!(["dump", "db", "mc"].iter().all(|name| !all.contains_key(&format!("h|container|{name}"))));
+    }
+
+    #[test]
+    fn critical_alerts_remind_until_acknowledged_and_a_new_incident_starts_fresh() {
+        let mut config = config(false);
+        config.shared.push =
+            Some(crate::config::Push { repeat: crate::config::Repeat { critical: Some(Span(crate::util::HOUR)), warning: None }, ..Default::default() });
+        let mut app = App::new(config, db::open(":memory:").expect("db"));
+        app.started = 0;
+        let hour = crate::util::HOUR;
+        let start = 10 * hour;
+        let hosts = HashSet::from(["h".to_string()]);
+        let none = HashSet::new();
+        let down = |severity| vec![Condition::new("h", "check", "Web", severity, "Web failing".into(), "refused".into())];
+        let web = |app: &App| alerts(app)["h|check|Web"].clone();
+        reconcile(&app, start, down(Severity::Critical), &hosts, &none);
+        assert_eq!(web(&app).notified_at, start);
+        reconcile(&app, start + 30 * MINUTE, down(Severity::Critical), &hosts, &none);
+        assert_eq!(web(&app).notified_at, start);
+        reconcile(&app, start + hour, down(Severity::Critical), &hosts, &none);
+        assert_eq!(web(&app).notified_at, start + hour);
+        let acked = Alert { acked: Some(start + hour), ..web(&app) };
+        db::save_alert(&app.db(), &acked).expect("ack");
+        reconcile(&app, start + 3 * hour, down(Severity::Critical), &hosts, &none);
+        assert_eq!(web(&app).notified_at, start + hour);
+        assert!(web(&app).acked.is_some());
+        reconcile(&app, start + 4 * hour, Vec::new(), &hosts, &none);
+        assert_eq!(web(&app).state, AlertState::Resolved);
+        reconcile(&app, start + 5 * hour, down(Severity::Critical), &hosts, &none);
+        let fresh = web(&app);
+        assert_eq!((fresh.state, fresh.acked, fresh.notified_at), (AlertState::Firing, None, start + 5 * hour));
+        let older = Alert { notified_at: 0, fired_at: Some(start), ..web(&app) };
+        db::save_alert(&app.db(), &older).expect("older alert");
+        reconcile(&app, start + 5 * hour + MINUTE, down(Severity::Critical), &hosts, &none);
+        assert_eq!(web(&app).notified_at, start + 5 * hour + MINUTE);
+        reconcile(&app, start + 6 * hour, Vec::new(), &hosts, &none);
+        reconcile(&app, start + 7 * hour, down(Severity::Warning), &hosts, &none);
+        reconcile(&app, start + 20 * hour, down(Severity::Warning), &hosts, &none);
+        assert_eq!(web(&app).notified_at, start + 7 * hour);
+    }
+
+    #[test]
+    fn checks_take_their_configured_severity() {
+        let mut config = config(false);
+        let central: argus_model::Check = serde_json::from_str(r#"{"name":"Kiosk","type":"ping","host":"kiosk","severity":"warning"}"#).expect("check");
+        config.shared.checks.insert("h".into(), vec![central]);
+        let mut app = App::new(config, db::open(":memory:").expect("db"));
+        app.started = 0;
+        let mut failing = report("h", "internal", Vec::new());
+        failing.checks = vec![
+            CheckResult { name: "Kiosk".into(), status: CheckStatus::Failed, ..Default::default() },
+            CheckResult { name: "Local".into(), status: CheckStatus::Failed, severity: Some(Severity::Warning), ..Default::default() },
+            CheckResult { name: "Web".into(), status: CheckStatus::Failed, ..Default::default() },
+        ];
+        for minute in 0..3 {
+            app.store_report(failing.clone(), minute * MINUTE);
+        }
+        evaluate(&app, 2 * MINUTE);
+        let all = alerts(&app);
+        assert_eq!(all["h|check|Kiosk"].severity, Severity::Warning);
+        assert_eq!(all["h|check|Local"].severity, Severity::Warning);
+        assert_eq!(all["h|check|Web"].severity, Severity::Critical);
     }
 
     #[test]

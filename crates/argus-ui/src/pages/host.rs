@@ -240,7 +240,7 @@ pub fn HostPage(host_id: String) -> impl IntoView {
                     <table>
                         <thead><tr><th>"Status"</th><th>"Service"</th><th>"Type"</th><th>"Result"</th><th class="num">"Latency"</th></tr></thead>
                         <tbody>
-                            {move || checks().into_iter().map(|c| service_row(check_severity(c.status), c, None, None)).collect_view()}
+                            {move || checks().into_iter().map(|c| service_row(check_severity(&c), c, None, None)).collect_view()}
                         </tbody>
                     </table>
                 </div>

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use argus_model::{Check, CheckKind};
+use argus_model::{Check, CheckKind, Severity};
 use serde::Deserialize;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -106,6 +106,9 @@ impl Config {
         }
         if let Some(check) = config.checks.iter().find(|c| c.name.contains(',')) {
             return Err(format!("check {:?} has a comma in its name", check.name));
+        }
+        if let Some(check) = config.checks.iter().find(|c| matches!(c.severity, Some(Severity::Ok | Severity::Muted))) {
+            return Err(format!("check {:?} needs severity warning or critical", check.name));
         }
         let mut seen = std::collections::HashSet::new();
         for source in &config.files {
@@ -235,6 +238,9 @@ mod tests {
     fn rejects_mistakes() {
         assert!(Config::parse("site = \"home\"\nintervall = 30").is_err());
         assert!(Config::parse("site = \"home\"\n[[checks]]\nname = \"x\"\ntype = \"smtp\"").is_err());
+        let ping = |severity: &str| Config::parse(&format!("[[checks]]\nname = \"x\"\ntype = \"ping\"\nhost = \"h\"\nseverity = \"{severity}\""));
+        assert_eq!(ping("warning").expect("warning").checks[0].severity, Some(Severity::Warning));
+        assert!(ping("ok").is_err());
         assert!(Config::parse("site = \"home\"\n[[checks]]\nname = \"x\"\ntype = \"exec\"\ncommand = []").is_err());
         assert!(Config::parse("site = \"home\"\n[[checks]]\nname = \"x\"\ntype = \"file_age\"\npath = \"/x\"\nmax_age = \"soon\"").is_err());
         let file = |item: &str, fields: &str| Config::parse(&format!("[[files]]\npath = \"/x.json\"\nitem = \"{item}\"\nfields = [{fields}]"));

@@ -25,37 +25,56 @@ const RESEND_WITHIN: i64 = 7 * DAY;
 const BURST: usize = 3;
 const BURST_WINDOW: i64 = 2 * MINUTE;
 
-fn line(alert: &Alert, fired: bool) -> String {
-    let subject =
-        if alert.rule == "node" || alert.host == crate::rules::BACKUP_HOST { alert.title.clone() } else { format!("{}: {}", alert.host, alert.title) };
-    if fired { subject } else { format!("Resolved, {subject}") }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Notice {
+    Fired,
+    Resolved,
+    Reminder,
 }
 
-fn priority(alert: &Alert, fired: bool) -> u8 {
-    match (fired, alert.severity) {
-        (true, Severity::Critical) => 5,
-        (true, _) => 4,
-        (false, _) => 3,
+fn line(alert: &Alert, notice: Notice, now: i64) -> String {
+    let subject =
+        if alert.rule == "node" || alert.host == crate::rules::BACKUP_HOST { alert.title.clone() } else { format!("{}: {}", alert.host, alert.title) };
+    match notice {
+        Notice::Fired => subject,
+        Notice::Resolved => format!("Resolved, {subject}"),
+        Notice::Reminder => format!("Still active for {}: {subject}", duration_text(now - alert.fired_at.unwrap_or(alert.since))),
     }
 }
 
-pub fn compose(changes: &[(Alert, bool)], now: i64) -> Vec<Message> {
+fn priority(alert: &Alert, notice: Notice) -> u8 {
+    match (notice, alert.severity) {
+        (Notice::Resolved, _) => 3,
+        (_, Severity::Critical) => 5,
+        _ => 4,
+    }
+}
+
+pub fn compose(changes: &[(Alert, Notice)], now: i64) -> Vec<Message> {
     let message = |title: String, text: String, priority: u8| Message { id: random_id(12), time: now, title, message: text, priority, delivered: None };
     match changes {
         [] => Vec::new(),
-        [(alert, fired)] => {
-            let text = if *fired { alert.detail.clone() } else { format!("Resolved after {}", duration_text(now - alert.fired_at.unwrap_or(alert.since))) };
-            vec![message(line(alert, *fired), text, priority(alert, *fired))]
+        [(alert, notice)] => {
+            let text = match notice {
+                Notice::Resolved => format!("Resolved after {}", duration_text(now - alert.fired_at.unwrap_or(alert.since))),
+                _ => alert.detail.clone(),
+            };
+            vec![message(line(alert, *notice, now), text, priority(alert, *notice))]
         }
         many => {
-            let top = many.iter().map(|(a, f)| priority(a, *f)).max().unwrap_or(3);
-            let text = many.iter().map(|(a, f)| line(a, *f)).collect::<Vec<_>>().join("\n");
-            vec![message(format!("{} alert changes", many.len()), text, top)]
+            let top = many.iter().map(|(a, n)| priority(a, *n)).max().unwrap_or(3);
+            let text = many.iter().map(|(a, n)| line(a, *n, now)).collect::<Vec<_>>().join("\n");
+            let title = if many.iter().all(|(_, n)| *n == Notice::Reminder) {
+                format!("{} alerts still active", many.len())
+            } else {
+                format!("{} alert changes", many.len())
+            };
+            vec![message(title, text, top)]
         }
     }
 }
 
-pub fn send_changes(app: &App, changes: &[(Alert, bool)], now: i64) -> String {
+pub fn send_changes(app: &App, changes: &[(Alert, Notice)], now: i64) -> String {
     if changes.is_empty() {
         return String::new();
     }
@@ -305,15 +324,28 @@ mod tests {
     #[test]
     fn bursts_become_one_message_with_root_cause_first() {
         let alert = |host: &str, severity| Alert { host: host.into(), title: "x".into(), severity, ..Default::default() };
-        let one = compose(&[(alert("h", Severity::Warning), true)], 0);
+        let one = compose(&[(alert("h", Severity::Warning), Notice::Fired)], 0);
         assert_eq!(one.len(), 1);
         assert_eq!(one[0].priority, 4);
-        let many = compose(&[(alert("a", Severity::Critical), true), (alert("b", Severity::Warning), false)], 0);
+        let many = compose(&[(alert("a", Severity::Critical), Notice::Fired), (alert("b", Severity::Warning), Notice::Resolved)], 0);
         assert_eq!(many.len(), 1);
         assert_eq!(many[0].priority, 5);
         assert!(many[0].message.starts_with("a: x\nResolved, b: x"));
         let node = Alert { host: "vps".into(), rule: "node".into(), title: "External node unreachable".into(), ..Default::default() };
-        assert_eq!(compose(&[(node, true)], 0)[0].title, "External node unreachable");
+        assert_eq!(compose(&[(node, Notice::Fired)], 0)[0].title, "External node unreachable");
+    }
+
+    #[test]
+    fn reminders_due_together_become_one_message() {
+        let alert =
+            |host: &str, title: &str| Alert { host: host.into(), title: title.into(), severity: Severity::Critical, fired_at: Some(0), ..Default::default() };
+        let one = compose(&[(alert("opnsense", "Kiosk failing"), Notice::Reminder)], 2 * crate::util::HOUR);
+        assert_eq!(one[0].title, "Still active for 2 h: opnsense: Kiosk failing");
+        assert_eq!(one[0].priority, 5);
+        let both = compose(&[(alert("opnsense", "Kiosk failing"), Notice::Reminder), (alert("nas", "Samba failing"), Notice::Reminder)], 2 * crate::util::HOUR);
+        assert_eq!(both.len(), 1);
+        assert_eq!(both[0].title, "2 alerts still active");
+        assert_eq!(both[0].message, "Still active for 2 h: opnsense: Kiosk failing\nStill active for 2 h: nas: Samba failing");
     }
 
     #[test]
@@ -324,7 +356,7 @@ mod tests {
             ..Default::default()
         });
         let app = App::new(config, db::open(":memory:").expect("db"));
-        let change = |host: &str| vec![(Alert { host: host.into(), title: "down".into(), severity: Severity::Critical, ..Default::default() }, true)];
+        let change = |host: &str| vec![(Alert { host: host.into(), title: "down".into(), severity: Severity::Critical, ..Default::default() }, Notice::Fired)];
         for (round, host) in ["a", "b", "c"].into_iter().enumerate() {
             assert!(send_changes(&app, &change(host), round as i64 * 1_000).starts_with("sent"));
         }

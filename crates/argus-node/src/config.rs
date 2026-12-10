@@ -169,8 +169,38 @@ pub struct Push {
     pub receipt_urls: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_every: Option<Span>,
+    #[serde(default, skip_serializing_if = "Repeat::is_empty")]
+    pub repeat: Repeat,
     #[serde(default)]
     pub devices: Vec<Device>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Repeat {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub critical: Option<Span>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<Span>,
+}
+
+impl Repeat {
+    fn is_empty(&self) -> bool {
+        self.critical.is_none() && self.warning.is_none()
+    }
+
+    pub fn every(&self, severity: Severity) -> Option<i64> {
+        match severity {
+            Severity::Critical => self.critical,
+            Severity::Warning => self.warning,
+            _ => None,
+        }
+        .map(|span| span.0)
+    }
+}
+
+fn alerting(severity: Option<Severity>) -> bool {
+    matches!(severity, None | Some(Severity::Warning | Severity::Critical))
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -321,6 +351,9 @@ impl Config {
                 if !check.kind.remote() {
                     return Err(format!("check {:?} on {host}: only http, tcp and ping checks can come from the node", check.name));
                 }
+                if !alerting(check.severity) {
+                    return Err(format!("check {:?} on {host}: severity must be warning or critical", check.name));
+                }
                 if check.kind.timeout().is_some_and(|t| t < Duration::from_secs(1)) {
                     return Err(format!("check {:?} on {host} needs a timeout of at least 1 s", check.name));
                 }
@@ -334,6 +367,9 @@ impl Config {
             }
             if !check.kind.remote() {
                 return Err(format!("service {:?}: only http, tcp and ping checks can come from the node", check.name));
+            }
+            if !alerting(check.severity) {
+                return Err(format!("service {:?}: severity must be warning or critical", check.name));
             }
             if check.kind.timeout().is_some_and(|t| t < Duration::from_secs(1)) {
                 return Err(format!("service {:?} needs a timeout of at least 1 s", check.name));
@@ -356,6 +392,9 @@ impl Config {
         if let Some(push) = &shared.push {
             if !push.subject.starts_with("mailto:") && !push.subject.starts_with("https://") {
                 return Err("the push contact must be a mailto: or https:// address".into());
+            }
+            if [push.repeat.critical, push.repeat.warning].into_iter().flatten().any(|span| span.0 < 5 * MINUTE) {
+                return Err("reminders need at least 5 minutes between them".into());
             }
             if !crate::push::valid_public_key(&push.public_key) || !crate::push::valid_private_key(&push.private_key) {
                 return Err("the push key pair is invalid, remove both keys to create a new pair".into());

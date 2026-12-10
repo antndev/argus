@@ -57,7 +57,43 @@ fn accept(app: &App, token: &str, raw: &[u8]) -> Result<IngestReply, (StatusCode
             .filter(|service| crate::service_runner(app, service, now).as_deref() == Some(host.as_str()))
             .map(|service| Check { name: format!("{SERVICE_PREFIX}{}", service.check.name), ..service.check.clone() }),
     );
+    checks.iter_mut().for_each(|check| check.severity = None);
     Ok(IngestReply { checks, persistent: config.shared.connection == Connection::Persistent })
+}
+
+#[derive(Deserialize)]
+pub struct Acknowledge {
+    key: String,
+}
+
+pub async fn acknowledge(State(app): State<Arc<App>>, Json(form): Json<Acknowledge>) -> StatusCode {
+    let now = now_ms();
+    {
+        let db = app.db();
+        let Some(mut alert) = db::alerts(&db).into_iter().find(|alert| alert.key == form.key && alert.state == AlertState::Firing) else {
+            return StatusCode::NOT_FOUND;
+        };
+        if alert.acked.is_some() {
+            return StatusCode::NO_CONTENT;
+        }
+        alert.acked = Some(now);
+        alert.updated = now;
+        if db::save_alert(&db, &alert).is_err() {
+            return StatusCode::INTERNAL_SERVER_ERROR;
+        }
+        let event = Event {
+            id: random_id(12),
+            time: now,
+            severity: Severity::Muted,
+            kind: "acknowledged".to_string(),
+            target: alert.host.clone(),
+            text: alert.title.clone(),
+            note: "no reminders until it resolves".to_string(),
+        };
+        let _ = db::save_event(&db, &event);
+    }
+    app.changed();
+    StatusCode::NO_CONTENT
 }
 
 pub async fn ingest(State(app): State<Arc<App>>, request: Request) -> Response {

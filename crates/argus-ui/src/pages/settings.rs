@@ -579,8 +579,10 @@ fn check_card(store: Store, base: String, runner: Option<Memo<Vec<String>>>) -> 
                 {field("Type", view! {
                     <select class="input" prop:value=move || kind.get() on:change=move |ev| {
                         let mut next = check_template(&event_target_value(&ev), text(store, &format!("{retype}/name")));
-                        if let Some(runner) = read(store, &format!("{retype}/runner")) {
-                            next["runner"] = runner;
+                        for kept in ["runner", "severity"] {
+                            if let Some(value) = read(store, &format!("{retype}/{kept}")) {
+                                next[kept] = value;
+                            }
                         }
                         write(store, &retype, Some(next));
                     }>
@@ -590,6 +592,18 @@ fn check_card(store: Store, base: String, runner: Option<Memo<Vec<String>>>) -> 
                     </select>
                 })}
                 {fields}
+                {
+                    let (shown, path) = (format!("{remove}/severity"), format!("{remove}/severity"));
+                    field("Severity", view! {
+                        <select class="input" prop:value=move || text(store, &shown) on:change=move |ev| {
+                            let value = event_target_value(&ev);
+                            write(store, &path, (!value.is_empty()).then(|| json!(value)));
+                        }>
+                            <option value="">"Critical"</option>
+                            <option value="warning">"Warning"</option>
+                        </select>
+                    })
+                }
                 {runner.map(|agents| {
                     let (shown, path) = (format!("{remove}/runner"), format!("{remove}/runner"));
                     field("Run by", view! {
@@ -846,6 +860,8 @@ fn notifications(store: Store) -> impl IntoView {
             {row("Contact", "A mailto: or https:// address, required by Apple.", text_input(store, "/shared/push/subject".into(), "mailto:you@example.com", false))}
             {row("Confirmation addresses", "Where the phone confirms delivery.", list_input(store, "/shared/push/receipt_urls".into(), "https://argus.internal.example.com", None))}
             {row("Status message", "A daily all clear. Leave empty to turn it off.", span_input(store, "/shared/push/status_every".into(), true))}
+            {row("Remind about critical alerts", "Until acknowledged or resolved. Leave empty to turn it off.", span_input(store, "/shared/push/repeat/critical".into(), true))}
+            {row("Remind about warnings", "Leave empty to turn it off.", span_input(store, "/shared/push/repeat/warning".into(), true))}
             {row("This device", "Open Argus from the home screen first.", this_device(store))}
             {group("Devices")}
             <ul class="entries">

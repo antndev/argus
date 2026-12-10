@@ -41,11 +41,11 @@ pub fn label(severity: Severity) -> &'static str {
     }
 }
 
-pub fn check_severity(status: CheckStatus) -> Severity {
-    match status {
+pub fn check_severity(check: &CheckResult) -> Severity {
+    match check.status {
         CheckStatus::Ok => Severity::Ok,
         CheckStatus::Warning => Severity::Warning,
-        CheckStatus::Failed => Severity::Critical,
+        CheckStatus::Failed => check.severity.unwrap_or(Severity::Critical),
     }
 }
 
@@ -83,7 +83,7 @@ where
         .iter()
         .map(|&(option, text)| {
             view! {
-                <button type="button" aria-pressed=move || (value.get() == option).to_string() on:click=move |_| value.set(option)>
+                <button type="button" data-text=text aria-pressed=move || (value.get() == option).to_string() on:click=move |_| value.set(option)>
                     {text}
                 </button>
             }
@@ -273,7 +273,7 @@ pub fn HostCard(id: String, index: usize) -> impl IntoView {
 }
 
 #[component]
-pub fn AlertList(#[prop(optional, into)] host: Option<String>) -> impl IntoView {
+pub fn AlertList(#[prop(optional, into)] host: Option<String>, #[prop(optional)] acknowledge: bool) -> impl IntoView {
     let store = use_store();
     let only = host.clone();
     let rows = move || {
@@ -289,18 +289,32 @@ pub fn AlertList(#[prop(optional, into)] host: Option<String>) -> impl IntoView 
                     <span>"Nothing needs attention right now."</span>
                 </div>
             </Show>
-            <For each=rows key=|key| key.clone() children=move |key| alert_row(store, key, !scoped)/>
+            <For each=rows key=|key| key.clone() children=move |key| alert_row(store, key, !scoped && !acknowledge, acknowledge)/>
         </div>
     }
 }
 
-fn alert_row(store: Store, key: String, link: bool) -> impl IntoView {
+fn alert_row(store: Store, key: String, link: bool, acknowledge: bool) -> impl IntoView {
+    let ack_key = key.clone();
     let alert = Memo::new(move |_| store.alerts.with(|list| list.iter().find(|alert| alert.key == key).cloned().unwrap_or_default()));
     let host = alert.with_untracked(|alert| alert.host.clone());
     let host_link = Route::Host(host.clone()).href();
     let severity = move || alert.with(|alert| alert.severity);
     let since = move || alert.with(|alert| alert.fired_at.unwrap_or(alert.since)) as f64;
-    let age = move || format!("For {}", format::duration(store.clock.get() - since()));
+    let acked = move || alert.with(|alert| alert.acked.is_some());
+    let age = move || format!("For {}{}", format::duration(store.clock.get() - since()), if acked() { " · Acknowledged" } else { "" });
+    let ack = move |_| {
+        let key = ack_key.clone();
+        spawn_local(async move {
+            match api::send("/api/v1/alerts/ack", &serde_json::json!({ "key": key })).await {
+                Ok(()) => {
+                    store.notify("Acknowledged, no reminders until it resolves");
+                    store.refresh();
+                }
+                Err(failure) => store.notify(format!("Not acknowledged, {failure}")),
+            }
+        });
+    };
     let detail = move || {
         alert.with(|alert| (!alert.detail.is_empty()).then(|| view! { <div class="ar-detail" title=alert.detail.clone()>{alert.detail.clone()}</div> }))
     };
@@ -319,7 +333,17 @@ fn alert_row(store: Store, key: String, link: bool) -> impl IntoView {
             </div>
         }
     };
-    if link && store.host(&host).is_some() {
+    if acknowledge {
+        view! {
+            <div class="alert-row">
+                {content()}
+                <Show when=move || !acked()>
+                    <button class="btn small" type="button" on:click=ack.clone()>"Acknowledge"</button>
+                </Show>
+            </div>
+        }
+        .into_any()
+    } else if link && store.host(&host).is_some() {
         view! { <a class="alert-row" href=host_link>{content()}</a> }.into_any()
     } else {
         view! { <div class="alert-row">{content()}</div> }.into_any()
@@ -346,7 +370,7 @@ impl ServiceRow {
     }
 
     pub fn severity(&self) -> Severity {
-        if self.waiting { Severity::Muted } else { check_severity(self.check.status) }
+        if self.waiting { Severity::Muted } else { check_severity(&self.check) }
     }
 }
 
