@@ -18,7 +18,6 @@ pub fn App() -> impl IntoView {
     let store = Store::new();
     provide_context(store);
     store.refresh();
-    Effect::new(move |_| store.theme.get().apply());
     Effect::new(move |_| {
         if store.dirty() {
             store.schedule_save();

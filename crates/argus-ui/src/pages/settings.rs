@@ -5,26 +5,23 @@ use serde_json::{Value, json};
 use wasm_bindgen::prelude::*;
 
 use crate::api;
-use crate::components::segmented;
 use crate::format;
 use crate::icons;
 use crate::route::Route;
 use crate::store::{Store, use_store};
-use crate::theme::Theme;
 
 const HIDDEN: &str = "********";
 
-const PAGES: [(&str, &str); 12] = [
+const PAGES: [(&str, &str); 11] = [
     ("general", "General"),
-    ("agents", "Hosts and agents"),
+    ("agents", "Agents"),
     ("checks", "Services"),
     ("rules", "Alert rules"),
     ("notifications", "Notifications"),
     ("peer", "External node"),
-    ("backups", "ZeroByte integration"),
-    ("retention", "Data retention"),
+    ("backups", "ZeroByte"),
+    ("retention", "Retention"),
     ("security", "Security"),
-    ("appearance", "Appearance"),
     ("json", "JSON"),
     ("about", "About"),
 ];
@@ -639,7 +636,7 @@ fn checks(store: Store) -> impl IntoView {
     };
     view! {
         <p class="lead">"HTTP, TCP and ping checks run on an agent. Standalone services belong to no host. Command and file checks stay in the agent config."</p>
-        <Show when=move || hosts.with(|h| !h.is_empty()) fallback=|| view! { <p class="empty-note">"Add a host under Hosts and agents first."</p> }>
+        <Show when=move || hosts.with(|h| !h.is_empty()) fallback=|| view! { <p class="empty-note">"Add an agent under Agents first."</p> }>
             <div class="add-row">
                 <select class="input" aria-label="Where the service belongs" prop:value=move || chosen.get() on:change=move |ev| chosen.set(event_target_value(&ev))>
                     <option value="">"Standalone service"</option>
@@ -1134,10 +1131,6 @@ fn security(store: Store) -> impl IntoView {
     }
 }
 
-fn appearance(store: Store) -> impl IntoView {
-    view! { {row("Theme", "Stored in this browser.", segmented(store.theme, Theme::OPTIONS, "Theme"))} }
-}
-
 fn json_editor(store: Store) -> impl IntoView {
     let pretty = move || store.config.with_untracked(|c| c.as_ref().and_then(|c| serde_json::to_string_pretty(c).ok())).unwrap_or_default();
     let draft = RwSignal::new(pretty());
@@ -1197,7 +1190,6 @@ pub fn SettingsPage() -> impl IntoView {
             "backups" => backups(store).into_any(),
             "retention" => retention(store).into_any(),
             "security" => security(store).into_any(),
-            "appearance" => appearance(store).into_any(),
             "json" => json_editor(store).into_any(),
             "about" => about(store).into_any(),
             _ => general(store).into_any(),

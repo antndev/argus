@@ -6,7 +6,6 @@ use leptos::task::spawn_local;
 
 use crate::api;
 use crate::route::Route;
-use crate::theme::Theme;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Range {
@@ -67,7 +66,6 @@ pub struct Store {
     pub two_factor: RwSignal<bool>,
     pub events: RwSignal<Vec<Event>>,
     pub toast: RwSignal<Option<(u64, String)>>,
-    pub theme: RwSignal<Theme>,
     pub config: RwSignal<Option<serde_json::Value>>,
     pub saved: RwSignal<Option<ConfigView>>,
     pub saving: RwSignal<bool>,
@@ -109,7 +107,6 @@ impl Store {
             two_factor: RwSignal::new(false),
             events: RwSignal::new(Vec::new()),
             toast: RwSignal::new(None),
-            theme: RwSignal::new(Theme::load()),
             config: RwSignal::new(None),
             saved: RwSignal::new(None),
             saving: RwSignal::new(false),
@@ -151,7 +148,7 @@ impl Store {
                     store.overview.set(Some(overview));
                     store.offline.set(false);
                     store.locked.set(false);
-                    if unlocking && store.dirty() {
+                    if unlocking && untrack(|| store.dirty()) {
                         store.schedule_save();
                     }
                 }
@@ -215,7 +212,7 @@ impl Store {
         self.saves.set_value(ticket);
         set_timeout(
             move || {
-                if store.saves.get_value() != ticket || !store.dirty() {
+                if store.saves.get_value() != ticket || !untrack(|| store.dirty()) {
                     return;
                 }
                 if store.saving.get_untracked() || typing() {

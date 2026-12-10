@@ -7,7 +7,6 @@ mod icons;
 mod pages;
 mod route;
 mod store;
-mod theme;
 
 fn main() {
     console_error_panic_hook::set_once();

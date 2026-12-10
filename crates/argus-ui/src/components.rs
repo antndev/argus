@@ -8,7 +8,7 @@ use crate::icons;
 use crate::route::Route;
 use crate::store::{Store, fullest, hottest, latest, limit, use_store};
 
-pub const NO_HOSTS: &str = "No agent has reported yet. Add one under Settings, Hosts and agents.";
+pub const NO_HOSTS: &str = "No agent has reported yet. Add one under Settings, Agents.";
 pub const NO_SERVICES: &str = "No services yet. Add them under Settings, Services.";
 
 pub fn platform(info: &HostInfo) -> String {
@@ -94,6 +94,23 @@ where
             <span class="seg-thumb" style=move || format!("--x:{}", index())></span>
             {buttons}
         </div>
+    }
+}
+
+pub fn picker<T>(value: RwSignal<T>, options: &'static [(T, &'static str)], label: &'static str) -> impl IntoView
+where
+    T: Copy + PartialEq + Send + Sync + 'static,
+{
+    let index = move || options.iter().position(|(option, _)| *option == value.get()).unwrap_or(0).to_string();
+    let choose = move |ev| {
+        if let Some(&(option, _)) = event_target_value(&ev).parse::<usize>().ok().and_then(|at| options.get(at)) {
+            value.set(option);
+        }
+    };
+    view! {
+        <select class="input picker" aria-label=label prop:value=index on:change=choose>
+            {options.iter().enumerate().map(|(at, (_, text))| view! { <option value=at.to_string()>{*text}</option> }).collect_view()}
+        </select>
     }
 }
 
@@ -292,16 +309,20 @@ fn alert_row(store: Store, key: String, link: bool) -> impl IntoView {
         SERVICES_HOST => "Service".to_string(),
         host => host.to_string(),
     };
-    view! {
-        <div class="alert-row">
+    let content = move || {
+        view! {
             {move || sev_icon(severity())}
             <div class="ar-body">
                 <div><span class="ar-host">{source}</span>{move || alert.with(|alert| alert.title.clone())}</div>
                 {detail}
                 <div class="ar-meta">{age}</div>
             </div>
-            {(link && store.host(&host).is_some()).then(|| view! { <div class="ar-act"><a class="btn ghost" href=host_link>"Open host"</a></div> })}
-        </div>
+        }
+    };
+    if link && store.host(&host).is_some() {
+        view! { <a class="alert-row" href=host_link>{content()}</a> }.into_any()
+    } else {
+        view! { <div class="alert-row">{content()}</div> }.into_any()
     }
 }
 
@@ -449,7 +470,7 @@ pub fn BackupTable() -> impl IntoView {
     view! {
         <Show
             when=move || !empty()
-            fallback=|| view! { <p class="empty-note">"No backup data yet. Set up the ZeroByte integration in Settings."</p> }
+            fallback=|| view! { <p class="empty-note">"No backup data yet. Set up ZeroByte in Settings."</p> }
         >
             <div class="tbl-wrap sheet stack">
                 <table>

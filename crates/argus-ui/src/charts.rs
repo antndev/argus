@@ -20,7 +20,10 @@ extern "C" {
     fn js_destroy(id: u32) -> Result<(), JsValue>;
 
     #[wasm_bindgen(catch, js_namespace = argusCharts, js_name = isolate)]
-    fn js_isolate(id: u32, index: usize) -> Result<String, JsValue>;
+    fn js_isolate(id: u32, index: usize, toggle: bool) -> Result<String, JsValue>;
+
+    #[wasm_bindgen(catch, js_namespace = argusCharts, js_name = highlight)]
+    fn js_highlight(id: u32, index: i32) -> Result<(), JsValue>;
 
     #[wasm_bindgen(catch, js_namespace = argusCharts, js_name = format)]
     fn js_format(unit: &str, suffix: &str, value: f64) -> Result<String, JsValue>;
@@ -239,15 +242,27 @@ pub fn Chart(spec: ChartSpec) -> impl IntoView {
             .map(|(index, (label, _, _))| {
                 let value = move || latest.with(|v| v.get(index).copied().flatten().map(|x| spec.with_value(|s| s.text(x))).unwrap_or_default());
                 let off = move || shown.with(|s| s.get(index).is_some_and(|show| !show));
-                let pick = move |_| {
+                let pick = move |ev: leptos::ev::MouseEvent| {
                     if let Some(id) = handle.get_value()
-                        && let Ok(json) = js_isolate(id, index)
+                        && let Ok(json) = js_isolate(id, index, ev.ctrl_key() || ev.meta_key())
                     {
                         shown.set(serde_json::from_str(&json).unwrap_or_default());
                     }
                 };
+                let focus = move |series: i32| {
+                    if let Some(id) = handle.get_value() {
+                        let _ = js_highlight(id, series);
+                    }
+                };
                 view! {
-                    <button type="button" class:off=off on:click=pick title="Show only this, click again for all">
+                    <button
+                        type="button"
+                        class:off=off
+                        on:click=pick
+                        on:mouseenter=move |_| focus(index as i32)
+                        on:mouseleave=move |_| focus(-1)
+                        title="Click to show only this, Ctrl or Cmd click to toggle"
+                    >
                         <i style=format!("background:var(--s{})", index % 8 + 1)></i>
                         {label}
                         <b>{value}</b>

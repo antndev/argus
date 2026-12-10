@@ -97,7 +97,26 @@ window.argusCharts = (() => {
     return String(text).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
   }
 
-  function tooltip(spec, colors) {
+  function zoomAll(min, max) {
+    for (const entry of charts.values()) {
+      entry.zoomed = true;
+      entry.reset.hidden = false;
+      entry.plot.setScale("x", { min, max });
+    }
+  }
+
+  function resetAll() {
+    for (const entry of charts.values()) {
+      if (!entry.zoomed) continue;
+      entry.zoomed = false;
+      entry.reset.hidden = true;
+      entry.plot.setData(entry.data, true);
+    }
+  }
+
+  function tooltip(entry, colors) {
+    const { spec } = entry;
+    const most = 10;
     let tip;
     return {
       hooks: {
@@ -109,28 +128,31 @@ window.argusCharts = (() => {
         },
         setCursor: (u) => {
           const i = u.cursor.idx;
-          if (i == null || u.cursor.left < 0) {
+          if (!entry.hovered || i == null || u.cursor.left < 0) {
             tip.hidden = true;
             return;
           }
-          let nearest = -1;
-          let distance = Infinity;
-          spec.series.forEach((_, j) => {
-            const value = u.data[j + 1][i];
-            if (value == null || !u.series[j + 1].show) return;
-            const gap = Math.abs(u.valToPos(value, "y") - u.cursor.top);
-            if (gap < distance) {
-              distance = gap;
-              nearest = j;
-            }
-          });
-          if (nearest < 0) {
+          const rows = spec.series
+            .map((label, j) => ({ j, label, value: u.data[j + 1][i] }))
+            .filter((row) => row.value != null && u.series[row.j + 1].show)
+            .sort((a, b) => b.value - a.value);
+          if (!rows.length) {
             tip.hidden = true;
             return;
           }
-          const value = u.data[nearest + 1][i];
-          const row = `<div class="chart-tip-row"><i style="background:${colors[nearest % colors.length]}"></i><span>${escape(spec.series[nearest])}</span><b>${format(spec.unit, spec.suffix, value)}</b></div>`;
-          tip.innerHTML = `<div class="chart-tip-time">${stamp(u.data[0][i])}</div>${row}`;
+          const nearest = rows.reduce((best, row) =>
+            Math.abs(u.valToPos(row.value, "y") - u.cursor.top) < Math.abs(u.valToPos(best.value, "y") - u.cursor.top) ? row : best,
+          );
+          const listed = rows.slice(0, most);
+          if (!listed.includes(nearest)) listed[most - 1] = nearest;
+          const html = listed
+            .map(
+              (row) =>
+                `<div class="chart-tip-row${row === nearest && rows.length > 1 ? " near" : ""}"><i style="background:${colors[row.j % colors.length]}"></i><span>${escape(row.label)}</span><b>${format(spec.unit, spec.suffix, row.value)}</b></div>`,
+            )
+            .join("");
+          const more = rows.length > most ? `<div class="chart-tip-more">${rows.length - most} more</div>` : "";
+          tip.innerHTML = `<div class="chart-tip-time">${stamp(u.data[0][i])}</div>${html}${more}`;
           tip.hidden = false;
           const width = u.over.clientWidth;
           const height = u.over.clientHeight;
@@ -157,8 +179,9 @@ window.argusCharts = (() => {
       focus: { alpha: 0.25 },
       cursor: {
         y: false,
+        sync: { key: "argus" },
         focus: { prox: 24 },
-        drag: { x: true, y: false, setScale: true },
+        drag: { x: true, y: false, setScale: false },
         points: { size: 8, width: 2, stroke: () => surface, fill: (u, i) => colors[(i - 1) % colors.length] },
       },
       scales: { x: { time: true }, y: { range: (u, low, high) => yRange(spec, low, high) } },
@@ -181,20 +204,25 @@ window.argusCharts = (() => {
         draw: [(u) => drawThresholds(u, spec)],
         setSelect: [
           (u) => {
-            if (u.select.width > 0) entry.zoomed = true;
+            if (u.select.width < 4) return;
+            const min = u.posToVal(u.select.left, "x");
+            const max = u.posToVal(u.select.left + u.select.width, "x");
+            u.setSelect({ left: 0, top: 0, width: 0, height: 0 }, false);
+            zoomAll(min, max);
           },
         ],
       },
-      plugins: [tooltip(spec, colors)],
+      plugins: [tooltip(entry, colors)],
     };
   }
 
   function mount(entry, animate) {
     entry.plot = new uPlot(options(entry), entry.data, entry.element);
     entry.zoomed = false;
-    entry.plot.over.addEventListener("dblclick", () => {
-      entry.zoomed = false;
-    });
+    entry.reset.hidden = true;
+    entry.plot.over.addEventListener("dblclick", resetAll);
+    entry.plot.over.addEventListener("mouseenter", () => (entry.hovered = true));
+    entry.plot.over.addEventListener("mouseleave", () => (entry.hovered = false));
     (entry.shown || []).forEach((show, j) => entry.plot.setSeries(j + 1, { show }));
     if (!animate) entry.plot.root.classList.add("no-anim");
   }
@@ -206,7 +234,15 @@ window.argusCharts = (() => {
 
   function create(element, specJson, dataJson) {
     if (!window.uPlot) throw new Error("uPlot is not loaded");
-    const entry = { element, spec: JSON.parse(specJson), data: columns(dataJson), plot: null, observer: null };
+    const entry = { element, spec: JSON.parse(specJson), data: columns(dataJson), plot: null, observer: null, hovered: false };
+    entry.reset = document.createElement("button");
+    entry.reset.type = "button";
+    entry.reset.className = "chart-reset";
+    entry.reset.textContent = "Reset zoom";
+    entry.reset.addEventListener("click", resetAll);
+    const head = element.closest(".panel")?.querySelector(".panel-head");
+    if (head) head.insertBefore(entry.reset, head.querySelector(":scope > .seg-box"));
+    else element.appendChild(entry.reset);
     mount(entry, true);
     entry.observer = new ResizeObserver(() => {
       const width = element.clientWidth;
@@ -233,6 +269,7 @@ window.argusCharts = (() => {
     if (!entry) return;
     entry.observer.disconnect();
     entry.plot.destroy();
+    entry.reset.remove();
     charts.delete(id);
   }
 
@@ -244,17 +281,30 @@ window.argusCharts = (() => {
   }
 
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", retheme);
-  new MutationObserver(retheme).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 
-  function isolate(id, index) {
+  function isolate(id, index, toggle) {
     const entry = charts.get(id);
     if (!entry) return "[]";
     const series = entry.plot.series.slice(1);
-    const alone = series[index].show && series.every((s, j) => j === index || !s.show);
-    entry.shown = series.map((_, j) => alone || j === index);
+    if (toggle) {
+      entry.shown = series.map((s, j) => (j === index ? !s.show : s.show));
+      if (!entry.shown.some(Boolean)) entry.shown = series.map(() => true);
+    } else {
+      const alone = series[index].show && series.every((s, j) => j === index || !s.show);
+      entry.shown = series.map((_, j) => alone || j === index);
+    }
     entry.shown.forEach((show, j) => entry.plot.setSeries(j + 1, { show }));
     return JSON.stringify(entry.shown);
   }
 
-  return { create, update, destroy, isolate, format };
+  function highlight(id, index) {
+    const entry = charts.get(id);
+    if (entry) entry.plot.setSeries(index < 0 ? null : index + 1, { focus: true });
+  }
+
+  addEventListener("keydown", (e) => {
+    if (e.key === "Escape") resetAll();
+  });
+
+  return { create, update, destroy, isolate, highlight, format };
 })();

@@ -284,7 +284,7 @@ subscription is removed automatically and logged.
 
 ## ZeroByte integration
 
-Configured under Settings, ZeroByte integration or in the `zerobyte` block. Argus only reads and receives, it never
+Configured under Settings, ZeroByte or in the `zerobyte` block. Argus only reads and receives, it never
 starts or changes a backup.
 
 - API. Set `url` and `api_key`. Every `interval` (default 5 minutes) the node asks the API for every schedule, its last

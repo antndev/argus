@@ -2,7 +2,7 @@ use argus_model::{HostSummary, Severity, metric_key as key};
 use leptos::prelude::*;
 
 use crate::charts::{Chart, ChartSpec, Unit};
-use crate::components::{AlertList, Pill, check_severity, platform, report_status, segmented, service_row};
+use crate::components::{AlertList, Pill, check_severity, picker, platform, report_status, segmented, service_row};
 use crate::format;
 use crate::icons;
 use crate::store::{Range, latest, limit, temperatures, use_store};
@@ -204,10 +204,15 @@ pub fn HostPage(host_id: String) -> impl IntoView {
                     <span class="dim">{seen}</span>
                 </div>
             </div>
-            <Show when=move || !waiting()>{segmented(store.range, Range::OPTIONS, "Time range")}</Show>
+            <Show when=move || !waiting()>
+                <div class="range">
+                    {segmented(store.range, Range::OPTIONS, "Time range")}
+                    {picker(store.range, Range::OPTIONS, "Time range")}
+                </div>
+            </Show>
         </div>
         <Show when=move || store.loaded() && waiting()>
-            <p class="empty-note">"No report yet. Install the agent with its token from Settings, Hosts and agents."</p>
+            <p class="empty-note">"No report yet. Install the agent with its token from Settings, Agents."</p>
         </Show>
         <Show when=move || !waiting()>
         <Show when=alerting>
