@@ -309,34 +309,6 @@ fn Sidebar() -> impl IntoView {
         }
     });
     on_cleanup(move || resize.remove());
-    let nodes = move || {
-        store
-            .overview
-            .with(|o| o.as_ref().map(|o| o.nodes.clone()).unwrap_or_default())
-            .into_iter()
-            .filter(|_| store.overview.with(|o| o.as_ref().is_some_and(|o| o.nodes.len() > 1)))
-            .map(|node| {
-                let detail = if node.this {
-                    "This node".to_string()
-                } else {
-                    match (node.reachable, node.connected, node.last_sync) {
-                        (true, true, _) => "Connected".to_string(),
-                        (true, false, Some(at)) => format!("Synced {}", format::ago(at as f64, store.clock.get_untracked())),
-                        (false, _, Some(at)) => format!("Unreachable since {}", format::ago(at as f64, store.clock.get_untracked())),
-                        (_, _, None) => "Never synced".to_string(),
-                    }
-                };
-                let role = if node.internal { "Internal node" } else { "External node" };
-                view! {
-                    <div class="node" title=node.name.clone()>
-                        <span class="dot" class:critical=!node.reachable></span>
-                        <span class="node-name">{role}</span>
-                        <span class="node-detail">{detail}</span>
-                    </div>
-                }
-            })
-            .collect_view()
-    };
     let pill_style = move || match pill.get() {
         Some((top, height)) => format!("height:{height}px;transform:translateY({top}px);opacity:1"),
         None => "opacity:0".to_string(),
@@ -356,7 +328,6 @@ fn Sidebar() -> impl IntoView {
                     let active = store.alerts.with(Vec::len);
                     (active > 0).then(|| (active.to_string(), true))
                 })}
-                <div class="nodes">{nodes}</div>
                 {nav_item("settings", "Settings", "#/settings", icons::SETTINGS, move || store.save_error.with(Option::is_some).then(|| ("Not saved".to_string(), true)))}
             </nav>
         </aside>

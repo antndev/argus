@@ -310,17 +310,6 @@ pub struct BackupMirror {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct NodeStatus {
-    pub name: String,
-    pub this: bool,
-    pub internal: bool,
-    pub reachable: bool,
-    pub connected: bool,
-    pub last_sync: Option<i64>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
 pub struct HostSummary {
     pub info: HostInfo,
     pub last_seen: i64,
@@ -347,7 +336,6 @@ pub struct Limit {
 pub struct Overview {
     pub now: i64,
     pub node: String,
-    pub nodes: Vec<NodeStatus>,
     pub hosts: Vec<HostSummary>,
     pub services: Vec<ServiceStatus>,
     pub alerts: Vec<Alert>,

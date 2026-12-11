@@ -415,7 +415,7 @@ pub fn ServiceList() -> impl IntoView {
     let checks = Memo::new(move |_| all_checks(store));
     view! {
         <Show when=move || !checks.with(Vec::is_empty) fallback=move || store.loaded().then(|| view! { <p class="empty-note">{NO_SERVICES}</p> })>
-        <ul class="svc sheet">
+        <ul class="svc">
             {move || {
                 checks
                     .get()
@@ -503,7 +503,7 @@ pub fn BackupTable() -> impl IntoView {
             when=move || !empty()
             fallback=|| view! { <p class="empty-note">"No backup data yet. Set up ZeroByte in Settings."</p> }
         >
-            <div class="tbl-wrap sheet stack">
+            <div class="tbl-wrap stack">
                 <table>
                     <thead>
                         <tr>

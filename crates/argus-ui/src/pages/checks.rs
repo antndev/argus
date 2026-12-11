@@ -71,7 +71,7 @@ pub fn ChecksPage() -> impl IntoView {
             <a class="btn" href="#/settings/checks"><span class="ico" inner_html=crate::icons::PLUS></span>"Add service"</a>
         </div>
         <Show when=move || !shown.with(Vec::is_empty) fallback=move || store.loaded().then(|| view! { <p class="empty-note">{empty}</p> })>
-            <div class="tbl-wrap sheet stack">
+            <div class="tbl-wrap stack">
                 <table>
                     <thead>
                         <tr>

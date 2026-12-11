@@ -2,7 +2,7 @@ use std::io::Read;
 use std::sync::Arc;
 
 use argus_model::{
-    Alert, AlertState, BackupSchedule, Check, CheckResult, Event, HostInfo, HostSummary, IngestReply, NodeStatus, Overview, Report, RuleInfo, SERVICE_PREFIX,
+    Alert, AlertState, BackupSchedule, Check, CheckResult, Event, HostInfo, HostSummary, IngestReply, Overview, Report, RuleInfo, SERVICE_PREFIX,
     SeriesData, ServiceStatus, Severity,
 };
 use axum::Json;
@@ -196,19 +196,6 @@ pub async fn overview(State(app): State<Arc<App>>) -> Json<Overview> {
         ..Default::default()
     }));
     hosts.sort_by_key(|h| config.shared.order.iter().position(|id| *id == h.info.id).unwrap_or(usize::MAX));
-    let internal = config.peer.is_none() || config.initiates_sync();
-    let peer_state = app.peer_state().clone();
-    let mut nodes = vec![NodeStatus { name: me, this: true, internal, reachable: true, connected: false, last_sync: peer_state.last_sync }];
-    if let Some(peer) = config.peer_name() {
-        nodes.push(NodeStatus {
-            name: peer.to_string(),
-            this: false,
-            internal: !internal,
-            reachable: !app.peer_down(now),
-            connected: peer_state.streams > 0,
-            last_sync: peer_state.last_sync,
-        });
-    }
     let known = app.services.lock().unwrap_or_else(|p| p.into_inner()).clone();
     let services = config
         .shared
@@ -221,7 +208,7 @@ pub async fn overview(State(app): State<Arc<App>>) -> Json<Overview> {
             })
         })
         .collect();
-    Json(Overview { now, node: config.name().to_string(), nodes, hosts, services, alerts, backups })
+    Json(Overview { now, node: config.name().to_string(), hosts, services, alerts, backups })
 }
 
 #[derive(Deserialize)]

@@ -63,7 +63,7 @@ pub fn AlertsPage() -> impl IntoView {
                 </Show>
             </div>
             <Show when=move || !store.events.with(Vec::is_empty) fallback=|| view! { <p class="empty-note">"Nothing happened yet."</p> }>
-                <ol class="history sheet">
+                <ol class="history">
                     <For each=move || store.events.get() key=|event| event.id.clone() children=history_item/>
                 </ol>
             </Show>
@@ -73,7 +73,7 @@ pub fn AlertsPage() -> impl IntoView {
                 <h2>"Rules"</h2>
                 <a class="btn small" href="#/settings/rules">"Change rules"</a>
             </div>
-            <div class="tbl-wrap sheet stack single">
+            <div class="tbl-wrap stack single">
                 <table>
                     <thead>
                         <tr><th>"Rule"</th><th>"Condition"</th></tr>
