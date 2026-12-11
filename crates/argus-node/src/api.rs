@@ -2,8 +2,8 @@ use std::io::Read;
 use std::sync::Arc;
 
 use argus_model::{
-    Alert, AlertState, BackupSchedule, Check, CheckResult, Event, HostInfo, HostSummary, IngestReply, Overview, Report, RuleInfo, SERVICE_PREFIX,
-    SeriesData, ServiceStatus, Severity,
+    Alert, AlertState, BackupSchedule, Check, CheckResult, Event, HostInfo, HostSummary, IngestReply, Overview, Report, RuleInfo, SERVICE_PREFIX, SeriesData,
+    ServiceStatus, Severity,
 };
 use axum::Json;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};

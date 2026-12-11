@@ -1,4 +1,4 @@
-use argus_model::{BACKUP_HOST, BackupSchedule, BackupState, CheckResult, CheckStatus, HostInfo, HostSummary, SERVICES_HOST, SeriesData, Severity, metric_key};
+use argus_model::{BackupSchedule, BackupState, CheckResult, CheckStatus, HostInfo, HostSummary, SERVICES_HOST, SeriesData, Severity, metric_key};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
@@ -318,23 +318,21 @@ fn alert_row(store: Store, key: String, link: bool, acknowledge: bool) -> impl I
     let detail = move || {
         alert.with(|alert| (!alert.detail.is_empty()).then(|| view! { <div class="ar-detail" title=alert.detail.clone()>{alert.detail.clone()}</div> }))
     };
-    let source = match host.as_str() {
-        BACKUP_HOST => "ZeroByte".to_string(),
-        SERVICES_HOST => "Service".to_string(),
-        host => host.to_string(),
+    let source = host.clone();
+    let headline = move || {
+        alert.with(|alert| {
+            let prefix = (!alert.names_source()).then(|| view! { <span class="ar-host">{source.clone()}</span> });
+            view! { {prefix}{alert.title.clone()} }
+        })
     };
     let open = acknowledge && store.host(&host).is_some();
     let open_link = host_link.clone();
     let content = move || {
-        let name = if open {
-            view! { <a class="ar-host ar-open" href=open_link>{source}</a> }.into_any()
-        } else {
-            view! { <span class="ar-host">{source}</span> }.into_any()
-        };
+        let line = if open { view! { <a class="ar-open" href=open_link>{headline}</a> }.into_any() } else { view! { <span>{headline}</span> }.into_any() };
         view! {
             {move || sev_icon(severity())}
             <div class="ar-body">
-                <div>{name}{move || alert.with(|alert| alert.title.clone())}</div>
+                <div>{line}</div>
                 {detail}
                 <div class="ar-meta">{age}</div>
             </div>

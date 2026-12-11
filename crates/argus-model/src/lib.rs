@@ -200,6 +200,12 @@ pub struct Alert {
     pub updated: i64,
 }
 
+impl Alert {
+    pub fn names_source(&self) -> bool {
+        self.rule == "node" || names_source(&self.host, &self.title)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Event {
@@ -346,6 +352,10 @@ pub const SERVICE_PREFIX: &str = "service:";
 pub const SERVICES_HOST: &str = "services";
 pub const BACKUP_HOST: &str = "zerobyte";
 
+pub fn names_source(host: &str, title: &str) -> bool {
+    host == SERVICES_HOST || host == BACKUP_HOST || title.split(|c: char| c.is_whitespace() || ",:;()".contains(c)).any(|word| word.eq_ignore_ascii_case(host))
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ServiceStatus {
@@ -360,6 +370,7 @@ pub struct RuleInfo {
     pub name: String,
     pub scope: String,
     pub condition: String,
+    pub message: String,
     pub severity: Severity,
 }
 

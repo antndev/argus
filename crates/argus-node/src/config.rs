@@ -37,6 +37,7 @@ impl Serialize for Span {
 
 pub const INTERNAL: &str = "internal";
 pub const EXTERNAL: &str = "external";
+const MAX_MESSAGE: usize = 200;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -242,6 +243,8 @@ pub struct Rule {
     pub hold: Span,
     #[serde(default = "warning")]
     pub severity: Severity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 impl Default for Config {
@@ -388,6 +391,9 @@ impl Config {
             if rule.hold.0 < 0 {
                 return Err(format!("rule {:?} has a negative duration", rule.name));
             }
+            if rule.message.as_ref().is_some_and(|m| m.chars().count() > MAX_MESSAGE) {
+                return Err(format!("the message of rule {:?} is longer than {MAX_MESSAGE} characters", rule.name));
+            }
         }
         if let Some(push) = &shared.push {
             if !push.subject.starts_with("mailto:") && !push.subject.starts_with("https://") {
@@ -485,7 +491,7 @@ impl Config {
     }
 }
 
-fn rule(name: &str, metric: &str, above: f64, hold: i64) -> Rule {
+fn rule(name: &str, metric: &str, above: f64, hold: i64, message: &str) -> Rule {
     Rule {
         name: name.to_string(),
         metric: metric.to_string(),
@@ -494,16 +500,17 @@ fn rule(name: &str, metric: &str, above: f64, hold: i64) -> Rule {
         below: None,
         hold: Span(hold),
         severity: Severity::Warning,
+        message: Some(message.to_string()),
     }
 }
 
 pub fn default_rules() -> Vec<Rule> {
     vec![
-        rule("CPU", "cpu||total", 85.0, 5 * MINUTE),
-        rule("Memory", "memory||used", 85.0, 5 * MINUTE),
-        rule("Disk", "fs|*|used", 85.0, 0),
-        rule("Load", "load||5", 10.0, 20 * MINUTE),
-        rule("Temperature", "temp|*|value", 80.0, 5 * MINUTE),
+        rule("CPU", "cpu||total", 85.0, 5 * MINUTE, "High CPU on {host}"),
+        rule("Memory", "memory||used", 85.0, 5 * MINUTE, "High memory use on {host}"),
+        rule("Disk", "fs|*|used", 85.0, 0, "Disk {item} on {host} is almost full"),
+        rule("Load", "load||5", 10.0, 20 * MINUTE, "High load on {host}"),
+        rule("Temperature", "temp|*|value", 80.0, 5 * MINUTE, "{host} is running hot ({item})"),
     ]
 }
 

@@ -728,6 +728,19 @@ fn rule_card(store: Store, index: usize) -> impl IntoView {
                 })}
                 {field("For at least", span_input(store, p("for"), true))}
                 {field("Severity", select_input(store, p("severity"), &[("warning", "Warning"), ("critical", "Critical")]))}
+                <label class="field wide">
+                    <span>"Message"</span>
+                    <input class="input" type="text" spellcheck="false" maxlength="200"
+                        placeholder=move || {
+                            let named = text(store, &p("metric")).split('|').nth(1).is_some_and(|item| !item.is_empty());
+                            format!("{}{} on {{host}}", text(store, &p("name")), if named { " {item}" } else { "" })
+                        }
+                        prop:value=move || text(store, &p("message"))
+                        on:input=move |ev| {
+                            let value = event_target_value(&ev);
+                            write(store, &p("message"), (!value.trim().is_empty()).then(|| Value::String(value)));
+                        }/>
+                </label>
             </div>
             <button class="btn small icon danger card-remove" type="button" aria-label="Remove rule" on:click=move |_| write(store, &remove, None)>
                 <span class="ico" inner_html=icons::TRASH></span>
@@ -744,7 +757,7 @@ fn rules(store: Store) -> impl IntoView {
         write(store, "/shared/rules", Some(Value::Array(list)));
     };
     view! {
-        <p class="lead">"Use * as a wildcard and !host to exclude a host. Built-in rules always apply, the Alerts page lists them."</p>
+        <p class="lead">"Hosts take * and !host, messages take {host}, {item}, {value}, {limit} and {for}. Built-in rules always apply."</p>
         <datalist id="metrics">{METRICS.iter().map(|m| view! { <option value=*m></option> }).collect_view()}</datalist>
         <div class="add-row">
             <button class="btn" type="button" on:click=add><span class="ico" inner_html=icons::PLUS></span>"Add rule"</button>

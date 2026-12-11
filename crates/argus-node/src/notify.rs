@@ -33,8 +33,7 @@ pub enum Notice {
 }
 
 fn line(alert: &Alert, notice: Notice, now: i64) -> String {
-    let subject =
-        if alert.rule == "node" || alert.host == crate::rules::BACKUP_HOST { alert.title.clone() } else { format!("{}: {}", alert.host, alert.title) };
+    let subject = if alert.names_source() { alert.title.clone() } else { format!("{}: {}", alert.host, alert.title) };
     match notice {
         Notice::Fired => subject,
         Notice::Resolved => format!("Resolved, {subject}"),

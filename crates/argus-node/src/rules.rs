@@ -50,16 +50,13 @@ fn format_value(metric: &Metric) -> String {
     }
 }
 
-fn metric_label(rule: &Rule, metric: &Metric) -> String {
-    match (metric.group.as_str(), metric.field.as_str()) {
-        ("cpu", _) => "CPU".to_string(),
-        ("memory", _) => "Memory".to_string(),
-        ("fs", _) => format!("Filesystem {}", metric.item),
-        ("load", _) => format!("Load {} min", metric.field),
-        ("temp", _) | ("smart", "temp") => format!("Temperature {}", metric.item),
-        _ if metric.item.is_empty() => rule.name.clone(),
-        _ => format!("{} {}", rule.name, metric.item),
-    }
+fn default_message(rule: &Rule) -> String {
+    let named = rule.metric.split('|').nth(1).is_some_and(|item| !item.is_empty());
+    if named { format!("{} {{item}} on {{host}}", rule.name) } else { format!("{} on {{host}}", rule.name) }
+}
+
+fn render(template: &str, host: &str, metric: &Metric, limit: &str, hold: &str) -> String {
+    template.replace("{host}", host).replace("{item}", &metric.item).replace("{value}", &format_value(metric)).replace("{limit}", limit).replace("{for}", hold)
 }
 
 fn metric_conditions(app: &App, snapshot: &HostSnapshot) -> Vec<Condition> {
@@ -73,16 +70,18 @@ fn metric_conditions(app: &App, snapshot: &HostSnapshot) -> Vec<Condition> {
                 (_, Some(below)) if metric.value < below => below,
                 _ => continue,
             };
-            let mut shown = metric.clone();
-            shown.value = limit;
-            let hold = if rule.hold.0 > 0 { format!(" for {}", duration_text(rule.hold.0)) } else { String::new() };
+            let limit_text = format_value(&Metric { value: limit, ..metric.clone() });
+            let hold = duration_text(rule.hold.0);
+            let template = rule.message.clone().filter(|m| !m.trim().is_empty()).unwrap_or_else(|| default_message(rule));
+            let side = if rule.above.is_some_and(|above| metric.value > above) { "above" } else { "below" };
+            let held = if rule.hold.0 > 0 { format!(" for {hold}") } else { String::new() };
             let mut condition = Condition::new(
                 host,
                 &rule.name,
                 &metric.item,
                 rule.severity,
-                format!("{} at {}", metric_label(rule, metric), format_value(metric)),
-                format!("Limit {}{hold}", format_value(&shown)),
+                render(&template, host, metric, &limit_text, &hold),
+                format!("{}, {side} {limit_text}{held}", format_value(metric)),
             );
             condition.value = Some(metric.value);
             condition.hold = rule.hold.0;
@@ -92,11 +91,11 @@ fn metric_conditions(app: &App, snapshot: &HostSnapshot) -> Vec<Condition> {
     conditions
 }
 
-fn check_alert(status: CheckStatus, failed: u32, ongoing: Option<&Alert>, name: &str, severity: Severity) -> Option<(Severity, String)> {
+fn check_alert(status: CheckStatus, failed: u32, ongoing: Option<&Alert>, subject: &str, severity: Severity) -> Option<(Severity, String)> {
     match (status, ongoing) {
-        (CheckStatus::Failed, _) if failed >= CHECK_FAILURES => Some((severity, format!("{name} failing"))),
+        (CheckStatus::Failed, _) if failed >= CHECK_FAILURES => Some((severity, format!("{subject} is failing"))),
         (CheckStatus::Failed, Some(alert)) => Some((alert.severity, alert.title.clone())),
-        (CheckStatus::Warning, _) if failed >= CHECK_FAILURES => Some((Severity::Warning, format!("{name} degraded"))),
+        (CheckStatus::Warning, _) if failed >= CHECK_FAILURES => Some((Severity::Warning, format!("{subject} is degraded"))),
         _ => None,
     }
 }
@@ -118,7 +117,7 @@ fn service_conditions(app: &App, now: i64, active: &HashMap<String, Alert>) -> V
                 let detail = known
                     .get(name)
                     .map_or("No agent has run it yet".to_string(), |s| format!("Last run by {} {} ago", s.runner, duration_text(now - s.last_seen)));
-                conditions.push(Condition::new(SERVICES_HOST, "check", name, severity, format!("{name} not checked"), detail));
+                conditions.push(Condition::new(SERVICES_HOST, "check", name, severity, format!("{name} is not being checked"), detail));
             }
             continue;
         };
@@ -138,7 +137,8 @@ fn inventory_conditions(app: &App, snapshot: &HostSnapshot, active: &HashMap<Str
     for check in &report.checks {
         let failed = failures.get(&format!("{host}|{}", check.name)).copied().unwrap_or(0);
         let ongoing = active.get(&format!("{host}|check|{}", check.name));
-        let Some((severity, title)) = check_alert(check.status, failed, ongoing, &check.name, check.severity.unwrap_or(Severity::Critical)) else { continue };
+        let subject = format!("{} on {host}", check.name);
+        let Some((severity, title)) = check_alert(check.status, failed, ongoing, &subject, check.severity.unwrap_or(Severity::Critical)) else { continue };
         conditions.push(Condition::new(host, "check", &check.name, severity, title, check.message.clone()));
     }
     drop(failures);
@@ -149,7 +149,7 @@ fn inventory_conditions(app: &App, snapshot: &HostSnapshot, active: &HashMap<Str
             "raid",
             &raid.name,
             Severity::Critical,
-            format!("RAID {} degraded", raid.name),
+            format!("RAID {} on {host} is degraded", raid.name),
             format!("{} {}", raid.state, raid.devices),
         ));
     }
@@ -159,18 +159,18 @@ fn inventory_conditions(app: &App, snapshot: &HostSnapshot, active: &HashMap<Str
             "smart",
             &disk.device,
             Severity::Critical,
-            format!("SMART {} failing", disk.device),
+            format!("Drive {} on {host} is failing", disk.device),
             "The drive reports a critical warning".to_string(),
         ));
     }
     if let Some(units) = inventory.failed_units.as_ref().filter(|u| !u.is_empty()) {
-        let title = if units.len() == 1 { "1 failed systemd unit".to_string() } else { format!("{} failed systemd units", units.len()) };
+        let title = if units.len() == 1 { format!("1 systemd unit failed on {host}") } else { format!("{} systemd units failed on {host}", units.len()) };
         conditions.push(Condition::new(host, "units", "", Severity::Warning, title, units.join(", ")));
     }
     for container in &inventory.containers {
         let kept = matches!(container.restart_policy.as_str(), "always" | "unless-stopped");
         if kept && !matches!(container.state.as_str(), "running" | "stopped") {
-            let title = format!("Container {} stopped", container.name);
+            let title = format!("Container {} on {host} stopped", container.name);
             conditions.push(Condition {
                 hold: 2 * MINUTE,
                 ..Condition::new(host, "container", &container.name, Severity::Critical, title, container.status.clone())
@@ -178,7 +178,14 @@ fn inventory_conditions(app: &App, snapshot: &HostSnapshot, active: &HashMap<Str
         }
     }
     if inventory.reboot_required == Some(true) {
-        conditions.push(Condition::new(host, "reboot", "", Severity::Warning, "Reboot required".to_string(), "Installed updates need a restart".to_string()));
+        conditions.push(Condition::new(
+            host,
+            "reboot",
+            "",
+            Severity::Warning,
+            format!("{host} needs a reboot"),
+            "Installed updates need a restart".to_string(),
+        ));
     }
     conditions
 }
@@ -212,7 +219,7 @@ fn backup_conditions(app: &App, now: i64, schedules: Vec<BackupSchedule>) -> Vec
                         "backup",
                         name,
                         Severity::Critical,
-                        format!("Backup {name} overdue"),
+                        format!("Backup {name} is overdue"),
                         format!("Last success {} ago", duration_text(now - last)),
                     ));
                 }
@@ -235,7 +242,7 @@ fn backup_conditions(app: &App, now: i64, schedules: Vec<BackupSchedule>) -> Vec
                         "mirror",
                         name,
                         Severity::Critical,
-                        format!("S3 mirror {name} overdue"),
+                        format!("S3 mirror {name} is overdue"),
                         format!("Last sync {} ago", duration_text(now - last)),
                     ));
                 }
@@ -280,7 +287,7 @@ pub fn evaluate(app: &App, now: i64) {
                 "unreachable",
                 "",
                 Severity::Critical,
-                "Host unreachable".to_string(),
+                format!("{} is unreachable", host.id),
                 format!("No report for {}", duration_text(now - snapshot.last_seen)),
             );
             keys_in_scope.insert(condition.key.clone());
@@ -303,7 +310,7 @@ pub fn evaluate(app: &App, now: i64) {
                 1 => format!("{since}, no reports from 1 host"),
                 n => format!("{since}, no reports from {n} hosts"),
             };
-            let title = format!("{} unreachable", peer_role(&config));
+            let title = format!("{} is unreachable", peer_role(&config));
             conditions.push(Condition::new(peer, "node", "", Severity::Critical, title, detail));
         }
     }
@@ -503,23 +510,31 @@ pub fn describe(app: &App) -> Vec<RuleInfo> {
                 name: rule.name.clone(),
                 scope: if rule.hosts.iter().any(|h| h == "*") { "All hosts".to_string() } else { rule.hosts.join(", ") },
                 condition,
+                message: rule.message.clone().filter(|m| !m.trim().is_empty()).unwrap_or_else(|| default_message(rule)),
                 severity: rule.severity,
             }
         })
         .collect();
     let fixed = [
-        ("Host unreachable", "All hosts", "No report for 90 s", Severity::Critical),
-        ("Services", "Every service", "3 failed or degraded runs in a row", Severity::Critical),
-        ("Containers", "Docker hosts", "Stopped for 2 min although it should restart, unless stopped by hand", Severity::Critical),
-        ("RAID", "mdraid arrays", "Degraded or inactive", Severity::Critical),
-        ("SMART", "NVMe drives", "Critical warning set", Severity::Critical),
-        ("Systemd", "Linux hosts", "Failed units", Severity::Warning),
-        ("Reboot", "Linux hosts", "Reboot required", Severity::Warning),
+        ("Host unreachable", "All hosts", "No report for 90 s", "{host} is unreachable", Severity::Critical),
+        ("Services", "Every service", "3 failed or degraded runs in a row", "{service} on {host} is failing", Severity::Critical),
+        (
+            "Containers",
+            "Docker hosts",
+            "Stopped for 2 min although it should restart, unless stopped by hand",
+            "Container {container} on {host} stopped",
+            Severity::Critical,
+        ),
+        ("RAID", "mdraid arrays", "Degraded or inactive", "RAID {array} on {host} is degraded", Severity::Critical),
+        ("SMART", "NVMe drives", "Critical warning set", "Drive {drive} on {host} is failing", Severity::Critical),
+        ("Systemd", "Linux hosts", "Failed units", "{count} systemd units failed on {host}", Severity::Warning),
+        ("Reboot", "Linux hosts", "Reboot required", "{host} needs a reboot", Severity::Warning),
     ];
-    rules.extend(fixed.into_iter().map(|(name, scope, condition, severity)| RuleInfo {
+    rules.extend(fixed.into_iter().map(|(name, scope, condition, message, severity)| RuleInfo {
         name: name.to_string(),
         scope: scope.to_string(),
         condition: condition.to_string(),
+        message: message.to_string(),
         severity,
     }));
     if config.peer.is_some() {
@@ -527,6 +542,7 @@ pub fn describe(app: &App) -> Vec<RuleInfo> {
             name: "Node".to_string(),
             scope: peer_role(&config).to_string(),
             condition: "No sync for 60 s".to_string(),
+            message: format!("{} is unreachable", peer_role(&config)),
             severity: Severity::Critical,
         });
     }
@@ -535,6 +551,7 @@ pub fn describe(app: &App) -> Vec<RuleInfo> {
             name: "Backups".to_string(),
             scope: "ZeroByte schedules and mirrors".to_string(),
             condition: format!("Failed, or no success for {}", duration_text(config.shared.backup_max_age.0)),
+            message: "Backup {schedule} failed".to_string(),
             severity: Severity::Critical,
         });
     }
@@ -583,7 +600,7 @@ mod tests {
         let fired = &alerts(&app)["h|CPU|"];
         assert_eq!(fired.state, AlertState::Firing);
         assert!(fired.notified_fire);
-        assert_eq!(fired.title, "CPU at 95%");
+        assert_eq!((fired.title.as_str(), fired.detail.as_str()), ("High CPU on h", "95%, above 85% for 5 min"));
         app.store_report(report("h", "internal", vec![Metric::new("cpu", "", "total", 20.0)]), start + 6 * MINUTE);
         evaluate(&app, start + 6 * MINUTE);
         let resolved = &alerts(&app)["h|CPU|"];
@@ -626,7 +643,7 @@ mod tests {
         evaluate(&app, 3 * MINUTE);
         assert_eq!(alerts(&app)["h|check|Web"].severity, Severity::Critical);
         let fired: Vec<String> = db::events(&app.db(), 10).into_iter().filter(|e| e.kind == "fired").map(|e| e.text).collect();
-        assert_eq!(fired, ["Web failing", "Web degraded"]);
+        assert_eq!(fired, ["Web on h is failing", "Web on h is degraded"]);
     }
 
     #[test]
@@ -692,7 +709,7 @@ mod tests {
         assert_eq!(db::samples_since(&app.db(), &[SERVICES_HOST.into()], -1, 10).len(), 3);
         evaluate(&app, 2 * MINUTE);
         let alert = &alerts(&app)["services|check|Allsky"];
-        assert_eq!((alert.severity, alert.title.as_str()), (Severity::Critical, "Allsky failing"));
+        assert_eq!((alert.severity, alert.title.as_str()), (Severity::Critical, "Allsky is failing"));
         assert!(!alerts(&app).keys().any(|k| k.starts_with("b|")));
     }
 
@@ -829,6 +846,7 @@ mod tests {
             below: None,
             hold: Span(0),
             severity: Severity::Warning,
+            message: None,
         };
         config.shared.rules = vec![rule("file|enclosure|temperature", 50.0), rule("file|enclosure|humidity", 85.0), rule("file|enclosure|pressure", 900.0)];
         app.apply_config(config, false).expect("valid");
@@ -883,6 +901,45 @@ mod tests {
     }
 
     #[test]
+    fn rule_messages_fill_their_placeholders() {
+        let app = app(false);
+        let mut config = (*app.config()).clone();
+        config.shared.rules = vec![
+            Rule {
+                name: "Disk".into(),
+                metric: "fs|*|used".into(),
+                hosts: vec!["*".into()],
+                above: Some(85.0),
+                below: None,
+                hold: Span(0),
+                severity: Severity::Warning,
+                message: Some("{item} on {host} is {value} full, limit {limit}".into()),
+            },
+            Rule { name: "Memory".into(), metric: "memory||used".into(), message: None, ..config.shared.rules[0].clone() },
+        ];
+        app.apply_config(config, false).expect("valid");
+        let start = 1_000_000_000;
+        app.store_report(report("nas", "internal", vec![Metric::new("fs", "/mnt/raid", "used", 91.4), Metric::new("memory", "", "used", 97.0)]), start);
+        evaluate(&app, start);
+        evaluate(&app, start + 6 * MINUTE);
+        let fired = alerts(&app);
+        assert_eq!(fired["nas|Disk|/mnt/raid"].title, "/mnt/raid on nas is 91% full, limit 85%");
+        assert_eq!(fired["nas|Disk|/mnt/raid"].detail, "91%, above 85%");
+        assert_eq!(fired["nas|Memory|"].title, "Memory on nas");
+        let described = describe(&app);
+        assert_eq!(described[0].message, "{item} on {host} is {value} full, limit {limit}");
+        assert_eq!(described[1].message, "Memory on {host}");
+    }
+
+    #[test]
+    fn titles_that_name_their_host_need_no_prefix() {
+        assert!(argus_model::names_source("homelab", "Kiosk on homelab is failing"));
+        assert!(argus_model::names_source("external", "External node is unreachable"));
+        assert!(!argus_model::names_source("nas", "Disk almost full on dynasty"));
+        assert!(argus_model::names_source(SERVICES_HOST, "Kiosk is failing"));
+    }
+
+    #[test]
     fn limits_take_the_lowest_matching_threshold() {
         let app = app(false);
         let mut config = (*app.config()).clone();
@@ -894,6 +951,7 @@ mod tests {
             below: None,
             hold: Span(0),
             severity: Severity::Critical,
+            message: None,
         });
         app.apply_config(config, false).expect("valid");
         let metrics = vec![Metric::new("temp", "NVMe", "value", 40.0), Metric::new("temp", "CPU package", "value", 40.0)];

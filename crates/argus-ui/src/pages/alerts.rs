@@ -1,4 +1,4 @@
-use argus_model::{Event, RuleInfo};
+use argus_model::{Event, RuleInfo, names_source};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
@@ -41,7 +41,7 @@ pub fn AlertsPage() -> impl IntoView {
             <li>
                 {sev_icon(event.severity)}
                 <div>
-                    <div><b>{event.target}</b>{event.text}</div>
+                    <div>{(!names_source(&event.target, &event.text)).then(|| view! { <b>{event.target.clone()}</b> })}{event.text.clone()}</div>
                     <div class="meta">{meta}</div>
                 </div>
             </li>
@@ -76,13 +76,13 @@ pub fn AlertsPage() -> impl IntoView {
             <div class="tbl-wrap stack single">
                 <table>
                     <thead>
-                        <tr><th>"Rule"</th><th>"Condition"</th></tr>
+                        <tr><th>"Rule"</th><th>"Message"</th></tr>
                     </thead>
                     <tbody>
                         {move || rules.get().into_iter().map(|rule| view! {
                             <tr>
                                 <td><span class="check-name">{rule.name}</span><span class="sub">{format!("{} · {}", rule.scope, label(rule.severity))}</span></td>
-                                <td class="condition">{rule.condition}</td>
+                                <td class="condition"><span class="message">{template(&rule.message)}</span><span class="sub">{rule.condition}</span></td>
                             </tr>
                         }).collect_view()}
                     </tbody>
@@ -90,4 +90,21 @@ pub fn AlertsPage() -> impl IntoView {
             </div>
         </section>
     }
+}
+
+fn template(text: &str) -> impl IntoView + use<> {
+    let mut parts = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('{') {
+        let Some(end) = rest[start..].find('}').map(|end| start + end) else { break };
+        parts.push((rest[..start].to_string(), false));
+        parts.push((rest[start + 1..end].to_string(), true));
+        rest = &rest[end + 1..];
+    }
+    parts.push((rest.to_string(), false));
+    parts
+        .into_iter()
+        .filter(|(text, _)| !text.is_empty())
+        .map(|(text, placeholder)| if placeholder { view! { <span class="ph">{text}</span> }.into_any() } else { text.into_any() })
+        .collect_view()
 }

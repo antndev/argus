@@ -79,7 +79,9 @@ dashboard should not be reachable from the internet, use two names instead (`arg
     agent runs each one (the first one in `order` that reports, or the one set as `runner`), but the dashboard shows,
     orders and alerts it as its own service.
   - `rules`: metric thresholds. `metric` is `group|item|field` with `*` as wildcard, `hosts` accepts globs and
-    `!exclusions`, `for` is how long the condition must hold. Host unreachable, checks that fail or degrade three runs
+    `!exclusions`, `for` is how long the condition must hold. `message` is the alert's title in the dashboard and
+    on the phone, for example `"Disk {item} on {host} is {value} full"`; it can use `{host}`, `{item}`, `{value}`,
+    `{limit}` and `{for}`, and without it the title is the rule name, the item and the host. Host unreachable, checks that fail or degrade three runs
     in a row (a single lost ping is not enough), degraded RAID, SMART
     warnings, failed systemd units, pending reboots and containers that stopped although their restart policy is
     `always` or `unless-stopped` always alert. A container stopped by hand (`docker stop`, `docker compose stop`) shows
@@ -292,8 +294,8 @@ alert, so a restart neither repeats nor loses one. Acknowledge an alert on the A
 it resolves; the acknowledgement reaches the other node with the next sync.
 
 A failing check alerts as critical. Set `severity = "warning"` on a check in the agent config, on a central check or
-on a service to make its failures warnings. When you start using `repeat` or a check `severity` in the shared settings,
-update the external node before the internal node, older nodes reject the unknown fields.
+on a service to make its failures warnings. When you start using `repeat`, a check `severity` or a rule `message` in
+the shared settings, update the external node before the internal node, older nodes reject the unknown fields.
 
 ## ZeroByte integration
 
