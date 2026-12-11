@@ -33,7 +33,7 @@ window.argusCharts = (() => {
     }
     let max = Math.max(high * 1.15, spec.floor || 0);
     for (const t of spec.thresholds) max = Math.max(max, t.v * 1.06);
-    const min = spec.unit === "deg" ? Math.max(0, Math.floor((low - 8) / 10) * 10) : 0;
+    const min = spec.unit === "deg" && low != null ? Math.floor((low - 8) / 10) * 10 : 0;
     return [min, niceCeil(max)];
   }
 

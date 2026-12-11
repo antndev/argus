@@ -245,7 +245,7 @@ pub fn rename(db: &Db, names: &[(String, &str)]) -> rusqlite::Result<()> {
 
 pub fn prune(db: &Db, now: i64) {
     let stale: Vec<String> =
-        alerts(db).into_iter().filter(|a| a.state == AlertState::Resolved && a.resolved_at.is_some_and(|t| t < now - DAY)).map(|a| a.key).collect();
+        alerts(db).into_iter().filter(|a| a.state == AlertState::Resolved && a.resolved_at.is_some_and(|t| t < now - 30 * DAY)).map(|a| a.key).collect();
     for key in stale {
         let _ = delete_alert(db, &key);
     }

@@ -28,6 +28,11 @@ pub fn App() -> impl IntoView {
     set_interval(move || store.clock.set(store.now()), Duration::from_secs(1));
     set_interval(move || store.poll(), Duration::from_secs(5));
     let _ = window_event_listener(leptos::ev::hashchange, move |_| store.route.set(Route::current()));
+    let _ = window_event_listener(leptos::ev::visibilitychange, move |_| {
+        if document().hidden() && !store.saving.get_untracked() && untrack(|| store.dirty()) {
+            store.save_config();
+        }
+    });
 
     let section = Memo::new(move |_| store.route.with(|r| r.section()));
     let page = move || match section.get() {

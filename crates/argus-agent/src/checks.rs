@@ -49,7 +49,7 @@ fn describe(check: &Check, result: CheckResult) -> CheckResult {
         CheckKind::Tcp { host, port, .. } => ("tcp", format!("{host}:{port}")),
         CheckKind::Ping { host } => ("ping", host.clone()),
         CheckKind::FileAge { path, .. } => ("file_age", path.display().to_string()),
-        CheckKind::Exec { command, .. } => ("exec", command.join(" ")),
+        CheckKind::Exec { command, .. } => ("exec", command[0].clone()),
     };
     CheckResult { name: check.name.clone(), kind: kind.into(), target, severity: check.severity, ..result }
 }

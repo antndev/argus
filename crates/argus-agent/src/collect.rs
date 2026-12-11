@@ -91,9 +91,13 @@ impl Collector {
 
         self.network(config, &mut metrics, &mut inventory);
 
-        for device in &collectors.smart {
+        let mut drives = Vec::new();
+        for (index, device) in collectors.smart.iter().enumerate() {
             match platform::smart(device) {
-                Ok(smart) => inventory.smart.push(smart),
+                Ok(smart) => {
+                    drives.extend(smart.temperature.map(|temperature| (index, temperature)));
+                    inventory.smart.push(smart);
+                }
                 Err(error) => self.warn_once(format!("SMART {device}: {error}")),
             }
         }
@@ -108,14 +112,8 @@ impl Collector {
 
         let mut sensors = platform::temperatures();
         if cfg!(target_os = "freebsd") {
-            let count = inventory.smart.len();
-            sensors.extend(
-                inventory
-                    .smart
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, smart)| Some((Sensor { name: nvme_name(index, count), group: "NVMe".into() }, smart.temperature?))),
-            );
+            let count = collectors.smart.len();
+            sensors.extend(drives.into_iter().map(|(index, temperature)| (Sensor { name: nvme_name(index, count), group: "NVMe".into() }, temperature)));
         }
         for (sensor, value) in sensors {
             metrics.push(Metric::new("temp", &sensor.name, "value", value));

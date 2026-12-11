@@ -170,7 +170,7 @@ fn row(title: &'static str, sub: impl IntoView + 'static, control: impl IntoView
                 <div>{title}</div>
                 <p class="row-sub">{sub}</p>
             </div>
-            <div class="ctl">{control}</div>
+            <div class="ctl" role="group" aria-label=title>{control}</div>
         </div>
     }
 }
@@ -352,7 +352,7 @@ fn password_input(store: Store, path: String) -> impl IntoView {
     }
 }
 
-fn token_input(store: Store, path: String, optional: bool, fresh: RwSignal<Option<String>>) -> impl IntoView {
+fn token_input(store: Store, path: String, fresh: RwSignal<Option<String>>) -> impl IntoView {
     let (shown, hint, generate) = (path.clone(), path.clone(), path.clone());
     let value = Memo::new(move |_| match text(store, &shown) {
         value if value == HIDDEN => fresh.get().unwrap_or_default(),
@@ -371,12 +371,8 @@ fn token_input(store: Store, path: String, optional: bool, fresh: RwSignal<Optio
                     let value = event_target_value(&ev);
                     fresh.set(Some(value.clone()).filter(|v| !v.is_empty()));
                     let stored = saved(store, &path).is_some_and(|v| v == HIDDEN);
-                    let next = match (value.is_empty(), stored, optional) {
-                        (true, true, _) => Some(json!(HIDDEN)),
-                        (true, false, true) => None,
-                        _ => Some(json!(value)),
-                    };
-                    write(store, &path, next);
+                    let next = if value.is_empty() && stored { json!(HIDDEN) } else { json!(value) };
+                    write(store, &path, Some(next));
                 }
             />
             <div class="ctl-row">
@@ -399,13 +395,14 @@ fn token_input(store: Store, path: String, optional: bool, fresh: RwSignal<Optio
     }
 }
 
-fn switch(store: Store, path: &'static str, template: fn() -> Value) -> impl IntoView {
+fn switch(store: Store, path: &'static str, label: &'static str, template: fn() -> Value) -> impl IntoView {
     let on = move || present(store, path);
     view! {
         <button
             class="switch"
             type="button"
             role="switch"
+            aria-label=label
             aria-checked=move || on().to_string()
             on:click=move |_| {
                 if on() && !window().confirm_with_message("Turn this off? Its stored keys and tokens are deleted.").unwrap_or(false) {
@@ -868,7 +865,7 @@ fn notifications(store: Store) -> impl IntoView {
     };
     view! {
         <p class="lead">"Alerts arrive on your phone as end-to-end encrypted push notifications."</p>
-        {row("Phone notifications", "Sent by either node.", switch(store, "/shared/push", push_template))}
+        {row("Phone notifications", "Sent by either node.", switch(store, "/shared/push", "Phone notifications", push_template))}
         <Show when=enabled>
             {row("Contact", "A mailto: or https:// address, required by Apple.", text_input(store, "/shared/push/subject".into(), "mailto:you@example.com", false))}
             {row("Confirmation addresses", "Where the phone confirms delivery.", list_input(store, "/shared/push/receipt_urls".into(), "https://argus.internal.example.com", None))}
@@ -901,7 +898,7 @@ fn peer(store: Store) -> impl IntoView {
     };
     view! {
         <p class="lead">"Two nodes watch each other. The internal node starts every sync, so nothing connects into your network."</p>
-        {row("Two nodes", "", switch(store, "/peer", || json!({ "url": "", "token": "" })))}
+        {row("Two nodes", "", switch(store, "/peer", "Two nodes", || json!({ "url": "", "token": "" })))}
         <Show when=enabled>
             {row("This node", "Internal runs at home, external on the internet.", view! {
                 <select class="input" prop:value=move || if internal() { "internal" } else { "external" } on:change=role>
@@ -912,7 +909,7 @@ fn peer(store: Store) -> impl IntoView {
             <Show when=internal>
                 {row("Address", "", text_input(store, "/peer/url".into(), "https://argus.external.example.com", false))}
             </Show>
-            {row("Sync token", "Same on both nodes, at least 16 characters.", token_input(store, "/peer/token".into(), false, RwSignal::new(None)))}
+            {row("Sync token", "Same on both nodes, at least 16 characters.", token_input(store, "/peer/token".into(), RwSignal::new(None)))}
         </Show>
     }
 }
@@ -936,14 +933,14 @@ fn backups(store: Store) -> impl IntoView {
     };
     view! {
         <p class="lead">"Argus reads backups from the ZeroByte API and gets every run from its webhook. It never changes a backup."</p>
-        {row("ZeroByte integration", "Show backups and alert on problems.", switch(store, "/zerobyte", || json!({ "interval": "5m" })))}
+        {row("ZeroByte integration", "Show backups and alert on problems.", switch(store, "/zerobyte", "ZeroByte integration", || json!({ "interval": "5m" })))}
         <Show when=enabled>
             {group("API")}
             {row("API address", "", text_input(store, "/zerobyte/url".into(), "http://zerobyte.example.com:4096", false))}
             {row("API key", "It can also delete backups, keep this node private.", password_input(store, "/zerobyte/api_key".into()))}
             {row("Ask every", "", span_input(store, "/zerobyte/interval".into(), false))}
             {group("Webhook")}
-            {row("Webhook token", view! { <span class="mono">{hook}</span> }, token_input(store, "/zerobyte/webhook_token".into(), false, fresh))}
+            {row("Webhook token", view! { <span class="mono">{hook}</span> }, token_input(store, "/zerobyte/webhook_token".into(), fresh))}
         </Show>
         {row("Alert after", "When no backup succeeded for this long.", span_input(store, "/shared/backup_max_age".into(), false))}
     }

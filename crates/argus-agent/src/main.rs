@@ -89,6 +89,7 @@ fn run(config: &Config) -> ! {
                 checks: node.checks,
                 persistent: false,
                 link: Link::default(),
+                failing: None,
             })
         })
         .collect::<Result<_, _>>()
@@ -128,6 +129,7 @@ struct Target {
     checks: bool,
     persistent: bool,
     link: Link,
+    failing: Option<String>,
 }
 
 const MAX_REMOTE_CHECKS: usize = 64;
@@ -176,11 +178,17 @@ fn send(http: &ureq::Agent, nodes: &mut [Target], body: &[u8]) -> Option<Vec<Che
             .map(|node| {
                 scope.spawn(move || match deliver(http, node, body) {
                     Ok(reply) => {
+                        if node.failing.take().is_some() {
+                            log(&format!("{}: reachable again", node.url));
+                        }
                         node.persistent = reply.persistent;
                         node.checks.then_some(reply.checks)
                     }
                     Err(error) => {
-                        log(&format!("{}: {error}", node.url));
+                        if node.failing.as_ref() != Some(&error) {
+                            log(&format!("{}: {error}", node.url));
+                        }
+                        node.failing = Some(error);
                         None
                     }
                 })

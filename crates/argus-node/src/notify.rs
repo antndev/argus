@@ -187,6 +187,7 @@ fn send(app: &App, push: &Push, device: &Device, body: &[u8], message: &Message)
 }
 
 pub fn worker(app: &App, queue: &Receiver<Message>) {
+    let mut failing: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
     for message in queue {
         if let Some(push) = app.config().shared.push.clone() {
             let body = payload(&message, &push);
@@ -198,9 +199,15 @@ pub fn worker(app: &App, queue: &Receiver<Message>) {
                     if db::delivered(&app.db(), &mark) {
                         return true;
                     }
+                    if failing.get(&device.endpoint).is_some_and(|at| now_ms() - at < RESEND_AFTER) {
+                        return false;
+                    }
                     let ok = send(app, &push, device, &body, &message);
                     if ok {
+                        failing.remove(&device.endpoint);
                         let _ = db::mark_delivery(&app.db(), &mark, now_ms());
+                    } else {
+                        failing.insert(device.endpoint.clone(), now_ms());
                     }
                     ok
                 })

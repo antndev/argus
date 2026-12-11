@@ -13,7 +13,7 @@ checks = true              # run the http, tcp and ping checks this node hands o
 
 [collectors]
 docker = "/var/lib/docker"                           # optional, Docker's data directory on the host, read without the socket
-systemd = false                                      # failed units through the system D-Bus, native binary only (AppArmor blocks it in Docker)
+systemd = false                                      # failed units through systemctl, native binary only
 smart = ["/dev/nvme0"]                               # NVMe devices for SMART health
 filesystems = []                                     # optional allow list of mount points, empty means all
 ignore_interfaces = ["lo", "veth", "docker", "br-"]  # name prefixes

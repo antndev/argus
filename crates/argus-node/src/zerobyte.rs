@@ -269,6 +269,9 @@ pub fn apply_api(schedule: &mut BackupSchedule, item: &Value, mirrors: &[Value])
         .filter_map(|m| m.get("lastSyncTask").filter(|t| !t.is_null()))
         .collect();
     if tasks.is_empty() {
+        schedule.mirror_state = BackupState::Unknown;
+        schedule.mirror_finished = None;
+        schedule.mirror_message = String::new();
         return;
     }
     let failed = tasks.iter().find(|t| t.get("status").and_then(Value::as_str) != Some("succeeded"));
@@ -308,7 +311,7 @@ pub fn poll(app: &App) {
                         continue;
                     };
                     listed.push(name.to_string());
-                    let mirrors = fetch(&base, &key, &format!("/api/v1/backups/{id}/mirrors")).map(list).unwrap_or_default();
+                    let Ok(mirrors) = fetch(&base, &key, &format!("/api/v1/backups/{id}/mirrors")).map(list) else { continue };
                     update(app, name, |schedule| apply_api(schedule, &item, &mirrors));
                 }
                 let gone: Vec<String> = db::backups(&app.db()).into_iter().filter(|b| !b.removed && !listed.contains(&b.name)).map(|b| b.name).collect();

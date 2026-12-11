@@ -267,7 +267,7 @@ fn web_url(text: &str) -> bool {
 
 fn keep(incoming: &mut String, current: Option<&String>, what: &str) -> Result<(), String> {
     if incoming == HIDDEN {
-        *incoming = current.cloned().ok_or_else(|| format!("{what} has no stored value"))?;
+        *incoming = current.cloned().ok_or_else(|| format!("enter {what} again"))?;
     }
     Ok(())
 }
@@ -319,6 +319,12 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        if std::net::ToSocketAddrs::to_socket_addrs(self.listen.as_str()).map_or(true, |mut addrs| addrs.next().is_none()) {
+            return Err(format!("the listen address {:?} needs a host and a port, for example 0.0.0.0:8090", self.listen));
+        }
+        if self.database.trim().is_empty() {
+            return Err("the database needs a path".into());
+        }
         if let Some(peer) = &self.peer {
             if peer.token.trim().len() < 16 {
                 return Err("the peer token needs at least 16 characters".into());
@@ -452,12 +458,13 @@ impl Config {
 
     pub fn restore(&mut self, current: &Config) -> Result<(), String> {
         if let Some(peer) = self.peer.as_mut() {
-            keep(&mut peer.token, current.peer.as_ref().map(|p| &p.token), "the peer token")?;
+            keep(&mut peer.token, current.peer.as_ref().filter(|p| p.url == peer.url).map(|p| &p.token), "the peer token")?;
         }
         if let Some(zerobyte) = self.zerobyte.as_mut() {
             let stored = current.zerobyte.as_ref();
             keep_option(&mut zerobyte.webhook_token, stored.and_then(|z| z.webhook_token.as_ref()), "the ZeroByte webhook token")?;
-            keep_option(&mut zerobyte.api_key, stored.and_then(|z| z.api_key.as_ref()), "the ZeroByte API key")?;
+            let same = stored.filter(|z| z.url == zerobyte.url);
+            keep_option(&mut zerobyte.api_key, same.and_then(|z| z.api_key.as_ref()), "the ZeroByte API key")?;
         }
         for (host, token) in self.shared.agents.iter_mut() {
             keep(token, current.shared.agents.get(host), &format!("the token of {host}"))?;
@@ -618,6 +625,7 @@ mod tests {
         let mut current = Config::default();
         current.shared.agents.insert("web".into(), "token-in-clear".into());
         current.shared.push = Some(Push { subject: "mailto:admin@example.com".into(), ..Default::default() });
+        current.peer = Some(Peer { legacy_name: None, url: Some("https://peer.example.com".into()), token: "a-sync-token-of-length".into() });
         current.normalize().expect("normalizes");
         assert_eq!(current.shared.agents["web"], sha256_hex(b"token-in-clear"));
         current.validate().expect("valid with generated push keys");
@@ -627,7 +635,22 @@ mod tests {
         incoming.shared.agents.insert("new".into(), HIDDEN.into());
         assert!(incoming.clone().restore(&current).is_err());
         incoming.shared.agents.remove("new");
+        incoming.clone().restore(&current).expect("restores");
+        let mut moved = incoming.clone();
+        moved.peer.as_mut().expect("peer").url = Some("https://elsewhere.example.com".into());
+        assert!(moved.restore(&current).is_err());
         incoming.restore(&current).expect("restores");
         assert_eq!(incoming, current);
+    }
+
+    #[test]
+    fn listen_address_and_database_are_checked() {
+        let mut config = Config::default();
+        config.validate().expect("defaults are valid");
+        config.listen = "0.0.0.0:80900".into();
+        assert!(config.validate().is_err());
+        config.listen = "127.0.0.1:8090".into();
+        config.database = " ".into();
+        assert!(config.validate().is_err());
     }
 }

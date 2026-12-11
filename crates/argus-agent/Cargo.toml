@@ -12,10 +12,12 @@ publish = false
 argus-link = { path = "../argus-link" }
 argus-model = { path = "../argus-model" }
 flate2 = "1"
-libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 socket2 = { version = "0.6", features = ["all"] }
 toml = "1"
 ureq = "3"
 
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

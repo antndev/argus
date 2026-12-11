@@ -90,7 +90,7 @@ fn chart_specs(host: &HostSummary) -> Vec<ChartSpec> {
 
 fn facts(host: &HostSummary, now: f64) -> Vec<(String, String)> {
     let info = &host.info;
-    let uptime = info.uptime_s as f64 * 1_000.0 + (now - host.last_seen as f64).max(0.0);
+    let uptime = info.uptime_s as f64 * 1_000.0 + (now - host.last_seen as f64).clamp(0.0, 60_000.0);
     let mut list = vec![
         ("Platform".to_string(), platform(info)),
         ("Kernel".to_string(), info.kernel.clone()),

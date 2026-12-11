@@ -63,7 +63,7 @@
     }
     stop = spring(from, v.detail.clientWidth, velocity, (x) => place(v, x), () => {
       stop = null;
-      location.hash = v.target;
+      if (v.split.isConnected) location.hash = v.target;
       setTimeout(() => reset(v), 100);
     });
   }

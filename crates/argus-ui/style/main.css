@@ -834,11 +834,6 @@ a.alert-row::after {
   white-space: nowrap;
 }
 
-.mv.dim {
-  font-weight: 400;
-  color: var(--text-3);
-}
-
 .bar {
   display: block;
   height: 4px;

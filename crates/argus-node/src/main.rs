@@ -594,9 +594,11 @@ async fn main() {
         #[cfg(not(unix))]
         let _ = tokio::signal::ctrl_c().await;
     };
-    if let Err(error) = axum::serve(listener, router(app)).with_graceful_shutdown(shutdown).await {
+    if let Err(error) = axum::serve(listener, router(app.clone())).with_graceful_shutdown(shutdown).await {
         eprintln!("server error: {error}");
     }
+    let held = std::mem::take(&mut app.held().1);
+    notify::deliver(&app, notify::compose(&held, now_ms()));
 }
 
 pub fn service_runner(app: &App, service: &config::Service, now: i64) -> Option<String> {

@@ -52,6 +52,7 @@ impl Metric {
 }
 
 pub fn metric_key(group: &str, item: &str, field: &str) -> String {
+    let item = item.replace([',', KEY_SEPARATOR], "_");
     format!("{group}{KEY_SEPARATOR}{item}{KEY_SEPARATOR}{field}")
 }
 
@@ -516,6 +517,11 @@ pub mod duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn metric_keys_keep_their_separators_out_of_items() {
+        assert_eq!(metric_key("backup", "Photos, daily|x", "size"), "backup|Photos_ daily_x|size");
+    }
 
     #[test]
     fn checks_reject_unknown_fields() {

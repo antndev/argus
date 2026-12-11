@@ -72,6 +72,7 @@ impl Throttle {
 struct Session {
     started: i64,
     expires: i64,
+    key: String,
 }
 
 fn secure(headers: &HeaderMap) -> bool {
@@ -115,9 +116,11 @@ fn key(db: &Db) -> String {
     db::secret(db, KEY).unwrap_or_default()
 }
 
-fn rotate(db: &Db, now: i64) -> rusqlite::Result<()> {
-    db::set_secret(db, KEY, &random_id(64))?;
-    db::set_meta(db, CHANGED, now)
+fn rotate(db: &Db, now: i64) -> rusqlite::Result<String> {
+    let key = random_id(64);
+    db::set_secret(db, KEY, &key)?;
+    db::set_meta(db, CHANGED, now)?;
+    Ok(key)
 }
 
 fn sign(key: &str, payload: &str) -> String {
@@ -127,10 +130,10 @@ fn sign(key: &str, payload: &str) -> String {
     mac.finalize().into_bytes().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn issue(db: &Db, started: i64, now: i64) -> (String, i64) {
+fn issue(key: &str, started: i64, now: i64) -> (String, i64) {
     let expires = (now + IDLE).min(started + LIFETIME);
     let payload = format!("{started}.{expires}.{}", random_id(24));
-    (format!("{payload}.{}", sign(&key(db), &payload)), expires)
+    (format!("{payload}.{}", sign(key, &payload)), expires)
 }
 
 fn check(db: &Db, token: &str, now: i64) -> Option<Session> {
@@ -139,31 +142,32 @@ fn check(db: &Db, token: &str, now: i64) -> Option<Session> {
     let started = parts.next()?.parse().ok()?;
     let expires = parts.next()?.parse().ok()?;
     parts.next()?;
-    (expires > now && has_password(db) && same_secret(mac, &sign(&key(db), payload))).then_some(Session { started, expires })
+    let key = key(db);
+    (expires > now && has_password(db) && same_secret(mac, &sign(&key, payload))).then_some(Session { started, expires, key })
 }
 
-fn ticket(db: &Db, now: i64) -> String {
+fn ticket(key: &str, now: i64) -> String {
     let payload = format!("{TICKET}.{}.{}", now + TICKET_LIFETIME, random_id(24));
-    format!("{payload}.{}", sign(&key(db), &payload))
+    format!("{payload}.{}", sign(key, &payload))
 }
 
-fn ticket_valid(db: &Db, ticket: &str, now: i64) -> bool {
+fn ticket_valid(key: &str, ticket: &str, now: i64) -> bool {
     let Some((payload, mac)) = ticket.rsplit_once('.') else { return false };
     let mut parts = payload.splitn(3, '.');
     parts.next() == Some(TICKET)
         && parts.next().and_then(|expires| expires.parse::<i64>().ok()).is_some_and(|expires| expires > now)
-        && same_secret(mac, &sign(&key(db), payload))
+        && same_secret(mac, &sign(key, payload))
 }
 
 fn current(app: &App, headers: &HeaderMap, now: i64) -> Option<Session> {
     session_id(headers).and_then(|token| check(&app.db(), &token, now))
 }
 
-fn renewal(app: &App, session: &Session, secure: bool, now: i64) -> Option<String> {
+fn renewal(session: &Session, secure: bool, now: i64) -> Option<String> {
     if (now + IDLE).min(session.started + LIFETIME) - session.expires < RENEW {
         return None;
     }
-    let (token, expires) = issue(&app.db(), session.started, now);
+    let (token, expires) = issue(&session.key, session.started, now);
     Some(cookie(secure, &token, expires - now))
 }
 
@@ -224,7 +228,7 @@ pub async fn require(State(app): State<Arc<App>>, request: Request, next: Next) 
     };
     let mut response = next.run(request).await;
     if !response.headers().contains_key(header::SET_COOKIE)
-        && let Some(renewed) = renewal(&app, &session, secure, now).and_then(|c| HeaderValue::from_str(&c).ok())
+        && let Some(renewed) = renewal(&session, secure, now).and_then(|c| HeaderValue::from_str(&c).ok())
     {
         response.headers_mut().insert(header::SET_COOKIE, renewed);
     }
@@ -324,9 +328,9 @@ fn weak(password: &str) -> Option<Response> {
     (password.chars().count() < MIN_LENGTH).then(|| (StatusCode::BAD_REQUEST, "use at least 10 characters").into_response())
 }
 
-fn start_session(app: &App, headers: &HeaderMap) -> Response {
+fn start_session(key: &str, headers: &HeaderMap) -> Response {
     let now = now_ms();
-    let (token, expires) = issue(&app.db(), now, now);
+    let (token, expires) = issue(key, now, now);
     ([(header::SET_COOKIE, cookie(secure(headers), &token, expires - now))], StatusCode::NO_CONTENT).into_response()
 }
 
@@ -348,22 +352,20 @@ pub async fn setup(State(app): State<Arc<App>>, headers: HeaderMap, Json(form): 
     if !db::create_secret(&app.db(), PASSWORD, &hashed).unwrap_or(false) {
         return (StatusCode::CONFLICT, "a password is already set").into_response();
     }
-    if rotate(&app.db(), now_ms()).is_err() {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    }
+    let Ok(key) = rotate(&app.db(), now_ms()) else { return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
     log("dashboard password set");
-    start_session(&app, &headers)
+    start_session(&key, &headers)
 }
 
 pub async fn change(State(app): State<Arc<App>>, headers: HeaderMap, Json(form): Json<Change>) -> Response {
     if let Some(refused) = elsewhere(&app, "change the password") {
         return refused;
     }
-    let totp = db::secret(&app.db(), TOTP);
-    if let Some(rejected) = wrong(&app, &form.current, &form.code, totp.as_deref(), StatusCode::FORBIDDEN).await {
+    if let Some(rejected) = weak(&form.password) {
         return rejected;
     }
-    if let Some(rejected) = weak(&form.password) {
+    let totp = db::secret(&app.db(), TOTP);
+    if let Some(rejected) = wrong(&app, &form.current, &form.code, totp.as_deref(), StatusCode::FORBIDDEN).await {
         return rejected;
     }
     let Some(hashed) = hash(&app, form.password).await else { return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
@@ -371,15 +373,17 @@ pub async fn change(State(app): State<Arc<App>>, headers: HeaderMap, Json(form):
         let db = app.db();
         db::set_secret(&db, PASSWORD, &hashed).and_then(|_| rotate(&db, now_ms()))
     };
-    if saved.is_err() {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    }
+    let Ok(key) = saved else { return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
     log("dashboard password changed, all sessions ended");
-    start_session(&app, &headers)
+    start_session(&key, &headers)
 }
 
 pub async fn login(State(app): State<Arc<App>>, headers: HeaderMap, Json(login): Json<Login>) -> Response {
-    let Some(hash) = stored(&app) else { return (StatusCode::CONFLICT, "set a password first").into_response() };
+    let (hash, key) = {
+        let db = app.db();
+        (db::secret(&db, PASSWORD), key(&db))
+    };
+    let Some(hash) = hash else { return (StatusCode::CONFLICT, "set a password first").into_response() };
     if let Some(wait) = throttled(&app) {
         return wait;
     }
@@ -387,10 +391,10 @@ pub async fn login(State(app): State<Arc<App>>, headers: HeaderMap, Json(login):
         return refuse(StatusCode::UNAUTHORIZED, "wrong password").await;
     }
     if db::secret(&app.db(), TOTP).is_some() {
-        return ([(header::CACHE_CONTROL, "no-store")], Json(json!({ "ticket": ticket(&app.db(), now_ms()) }))).into_response();
+        return ([(header::CACHE_CONTROL, "no-store")], Json(json!({ "ticket": ticket(&key, now_ms()) }))).into_response();
     }
     app.logins().forgive();
-    start_session(&app, &headers)
+    start_session(&key, &headers)
 }
 
 pub async fn login_code(State(app): State<Arc<App>>, headers: HeaderMap, Json(form): Json<Code>) -> Response {
@@ -398,17 +402,18 @@ pub async fn login_code(State(app): State<Arc<App>>, headers: HeaderMap, Json(fo
     if let Some(wait) = throttled(&app) {
         return wait;
     }
-    if !ticket_valid(&app.db(), &form.ticket, now_ms()) {
+    let key = key(&app.db());
+    if !ticket_valid(&key, &form.ticket, now_ms()) {
         return (StatusCode::FORBIDDEN, "the sign-in timed out, enter the password again").into_response();
     }
     if !fresh_code(&app, &secret, &form.code) {
         return refuse(StatusCode::UNAUTHORIZED, "wrong code").await;
     }
     app.logins().forgive();
-    start_session(&app, &headers)
+    start_session(&key, &headers)
 }
 
-pub async fn totp_start(State(app): State<Arc<App>>) -> Response {
+pub async fn totp_start(State(app): State<Arc<App>>, Json(_): Json<Value>) -> Response {
     if let Some(refused) = elsewhere(&app, "set up TOTP") {
         return refused;
     }
@@ -469,6 +474,44 @@ mod tests {
     use super::*;
     use crate::config::Config;
 
+    fn status_of(address: std::net::SocketAddr, method: &str, path: &str) -> String {
+        use std::io::{Read, Write};
+        let mut stream = std::net::TcpStream::connect(address).expect("connect");
+        write!(stream, "{method} {path} HTTP/1.1\r\nHost: test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").expect("send");
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).expect("read");
+        reply.split_whitespace().nth(1).unwrap_or_default().to_string()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn dashboard_routes_need_a_session() {
+        let app = Arc::new(app());
+        db::create_secret(&app.db(), PASSWORD, "hash").expect("store");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("address");
+        tokio::spawn(async move { axum::serve(listener, crate::router(app)).await });
+        let routes = [
+            ("GET", "/api/v1/overview"),
+            ("GET", "/api/v1/series"),
+            ("GET", "/api/v1/events"),
+            ("POST", "/api/v1/events/clear"),
+            ("POST", "/api/v1/alerts/ack"),
+            ("GET", "/api/v1/rules"),
+            ("GET", "/api/v1/config"),
+            ("PUT", "/api/v1/config"),
+            ("GET", "/api/v1/token"),
+            ("POST", "/api/v1/notify-test"),
+            ("POST", "/api/v1/push/devices"),
+            ("POST", "/api/v1/order"),
+            ("POST", "/api/v1/password"),
+            ("POST", "/api/v1/totp/start"),
+            ("POST", "/api/v1/totp/enable"),
+            ("POST", "/api/v1/totp/disable"),
+        ];
+        let statuses = tokio::task::spawn_blocking(move || routes.map(|(method, path)| (path, status_of(address, method, path)))).await.expect("requests");
+        assert!(statuses.iter().all(|(_, status)| status == "401"), "{statuses:?}");
+    }
+
     fn app() -> App {
         App::new(Config::default(), db::open(":memory:").expect("db"))
     }
@@ -489,13 +532,13 @@ mod tests {
     #[test]
     fn sessions_are_signed_and_need_a_stored_password() {
         let app = app();
-        let (token, _) = issue(&app.db(), now_ms(), now_ms());
+        let (token, _) = issue(&key(&app.db()), now_ms(), now_ms());
         assert!(!valid(&app, &with_cookie(&format!("argus_session={token}"), false)));
         db::create_secret(&app.db(), PASSWORD, "hash").expect("store");
         assert!(valid(&app, &with_cookie(&format!("theme=dark; argus_session={token}"), false)));
         let forged = format!("{}{}", &token[..token.len() - 1], if token.ends_with('0') { '1' } else { '0' });
         assert!(!valid(&app, &with_cookie(&format!("argus_session={forged}"), false)));
-        let (idle, _) = issue(&app.db(), now_ms() - IDLE - 1, now_ms() - IDLE - 1);
+        let (idle, _) = issue(&key(&app.db()), now_ms() - IDLE - 1, now_ms() - IDLE - 1);
         assert!(!valid(&app, &with_cookie(&format!("argus_session={idle}"), false)));
         let old_format = format!("{}.{}", now_ms() + DAY, random_id(24));
         assert!(!valid(&app, &with_cookie(&format!("argus_session={old_format}.{}", sign(&key(&app.db()), &old_format)), false)));
@@ -508,7 +551,7 @@ mod tests {
     fn https_sessions_only_use_the_host_prefixed_cookie() {
         let app = app();
         db::create_secret(&app.db(), PASSWORD, "hash").expect("store");
-        let (token, expires) = issue(&app.db(), now_ms(), now_ms());
+        let (token, expires) = issue(&key(&app.db()), now_ms(), now_ms());
         assert!(valid(&app, &with_cookie(&format!("__Host-argus_session={token}"), true)));
         assert!(!valid(&app, &with_cookie(&format!("argus_session={token}"), true)));
         let set = cookie(true, &token, expires - now_ms());
@@ -521,18 +564,18 @@ mod tests {
         let app = app();
         db::create_secret(&app.db(), PASSWORD, "hash").expect("store");
         let started = 1_000_000;
-        let (token, _) = issue(&app.db(), started, started);
+        let (token, _) = issue(&key(&app.db()), started, started);
         let session = check(&app.db(), &token, started + 1).expect("valid");
-        assert!(renewal(&app, &session, false, started + RENEW - 1).is_none());
-        let renewed = renewal(&app, &session, false, started + 6 * DAY).expect("renewed");
+        assert!(renewal(&session, false, started + RENEW - 1).is_none());
+        let renewed = renewal(&session, false, started + 6 * DAY).expect("renewed");
         let token = renewed.split(';').next().and_then(|c| c.strip_prefix("argus_session=")).expect("value");
         let session = check(&app.db(), token, started + 12 * DAY).expect("still valid after the first idle window");
         assert_eq!(session.started, started);
         let near_end = started + LIFETIME - 2 * DAY;
-        let (late, _) = issue(&app.db(), started, near_end);
+        let (late, _) = issue(&key(&app.db()), started, near_end);
         let session = check(&app.db(), &late, near_end).expect("valid");
         assert_eq!(session.expires, started + LIFETIME);
-        assert!(renewal(&app, &session, false, near_end + RENEW).is_none());
+        assert!(renewal(&session, false, near_end + RENEW).is_none());
         assert!(check(&app.db(), &late, started + LIFETIME).is_none());
     }
 
@@ -543,7 +586,7 @@ mod tests {
         db::create_secret(&internal.db(), PASSWORD, "hash").expect("store");
         db::set_secret(&internal.db(), TOTP, &totp::secret()).expect("totp");
         rotate(&internal.db(), 5).expect("rotate");
-        let (token, _) = issue(&internal.db(), now_ms(), now_ms());
+        let (token, _) = issue(&key(&internal.db()), now_ms(), now_ms());
         assert!(adopt(&external.db(), &export(&internal.db())).expect("adopt"));
         assert!(!adopt(&external.db(), &export(&internal.db())).expect("again"));
         assert!(check(&external.db(), &token, now_ms()).is_some());
@@ -560,7 +603,7 @@ mod tests {
         let app = Arc::new(app());
         let first = hash(&app, "first-password".into()).await.expect("hash");
         db::create_secret(&app.db(), PASSWORD, &first).expect("store");
-        let (token, _) = issue(&app.db(), now_ms(), now_ms());
+        let (token, _) = issue(&key(&app.db()), now_ms(), now_ms());
         let form = Change { current: "first-password".into(), password: "second-password".into(), code: String::new() };
         let call = tokio::spawn(change(State(app.clone()), HeaderMap::new(), Json(form)));
         let response = tokio::time::timeout(Duration::from_secs(60), call).await.expect("change returns").expect("task");
@@ -578,10 +621,10 @@ mod tests {
         let app = Arc::new(app());
         let hashed = hash(&app, "first-password".into()).await.expect("hash");
         db::create_secret(&app.db(), PASSWORD, &hashed).expect("store");
-        assert_eq!(totp_start(State(app.clone())).await.status(), StatusCode::OK);
+        assert_eq!(totp_start(State(app.clone()), Json(json!({}))).await.status(), StatusCode::OK);
         let pending = db::secret(&app.db(), TOTP_PENDING).expect("pending");
         let confirm = |code: String| Json(Confirm { password: "first-password".into(), code });
-        let (session, _) = issue(&app.db(), now_ms(), now_ms());
+        let (session, _) = issue(&key(&app.db()), now_ms(), now_ms());
         let first = totp::current_code(&pending, now_ms());
         assert_eq!(totp_enable(State(app.clone()), confirm(first.clone())).await.status(), StatusCode::NO_CONTENT);
         assert_eq!(db::secret(&app.db(), TOTP).as_deref(), Some(pending.as_str()));
@@ -604,7 +647,7 @@ mod tests {
         let signed_in = login_code(State(app.clone()), HeaderMap::new(), code(&ticket, totp::current_code(&pending, now_ms()))).await;
         assert_eq!(signed_in.status(), StatusCode::NO_CONTENT);
         assert!(signed_in.headers().contains_key(header::SET_COOKIE));
-        assert!(!ticket_valid(&app.db(), &ticket, now_ms() + TICKET_LIFETIME));
+        assert!(!ticket_valid(&key(&app.db()), &ticket, now_ms() + TICKET_LIFETIME));
 
         assert_eq!(totp_disable(State(app.clone()), confirm(String::new())).await.status(), StatusCode::FORBIDDEN);
         assert!(db::secret(&app.db(), TOTP).is_some());

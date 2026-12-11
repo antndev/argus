@@ -72,7 +72,8 @@ dashboard should not be reachable from the internet, use two names instead (`arg
 - `zerobyte`: API access and the webhook token for backup monitoring.
 - `shared`: settings both nodes keep identical. The node with the newer `revision` wins, on equal revisions the node
   that starts the sync wins.
-  - `agents`: host id to that host's token or its sha256.
+  - `agents`: host id to that host's token or its sha256. A value of exactly 64 hex characters counts as a sha256,
+    so use `argus-node token` for new tokens.
   - `checks`: http, tcp and ping checks per host id. The node hands them to that agent with the reply to its next
     report. Commands and file checks only exist in the agent's own config.
   - `services`: standalone http, tcp and ping checks that belong to no host, for a device without an agent. A home
@@ -184,8 +185,8 @@ is readable (644): the agent runs as root without capabilities, so it needs the 
 config. With the host network the
 node listens on its `listen` address directly; use `127.0.0.1:8090` when the reverse proxy runs on the same host.
 
-Leave `systemd` off in a container. The collector asks the host's D-Bus for failed units, and the default AppArmor
-profile of Docker on Ubuntu blocks that connection. The native binary on a Linux host can use it.
+Leave `systemd` off in a container. The collector runs `systemctl` to list failed units, which only works for the
+native binary on a Linux host; with a `root` prefix it reports an error instead.
 
 ### Linux without Docker
 

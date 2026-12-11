@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use argus_model::{Alert, AlertState, BackupSchedule, BackupState, CheckStatus, Event, HostSnapshot, Limit, Metric, RuleInfo, SERVICES_HOST, Severity};
 
-use crate::config::{Config, Rule};
+use crate::config::{Config, EXTERNAL, Rule};
 use crate::notify::Notice;
 use crate::util::{MINUTE, SECOND, duration_text, glob, matches_hosts, random_id};
 use crate::{App, db, notify};
@@ -94,7 +94,7 @@ fn metric_conditions(app: &App, snapshot: &HostSnapshot) -> Vec<Condition> {
 fn check_alert(status: CheckStatus, failed: u32, ongoing: Option<&Alert>, subject: &str, severity: Severity) -> Option<(Severity, String)> {
     match (status, ongoing) {
         (CheckStatus::Failed, _) if failed >= CHECK_FAILURES => Some((severity, format!("{subject} is failing"))),
-        (CheckStatus::Failed, Some(alert)) => Some((alert.severity, alert.title.clone())),
+        (CheckStatus::Failed | CheckStatus::Warning, Some(alert)) => Some((alert.severity, alert.title.clone())),
         (CheckStatus::Warning, _) if failed >= CHECK_FAILURES => Some((Severity::Warning, format!("{subject} is degraded"))),
         _ => None,
     }
@@ -316,13 +316,17 @@ pub fn evaluate(app: &App, now: i64) {
     }
     let has_backups = config.zerobyte.is_some() || !schedules.is_empty();
     let owns_backups = config.peer.is_none() || config.initiates_sync() || peer_down;
-    if owns_backups && !config.shared.services.is_empty() {
-        hosts_in_scope.insert(SERVICES_HOST.to_string());
+    if owns_backups {
+        if now - app.started >= 3 * MINUTE {
+            hosts_in_scope.insert(SERVICES_HOST.to_string());
+        }
         conditions.extend(service_conditions(app, now, &active));
     }
     if has_backups && owns_backups {
         hosts_in_scope.insert(BACKUP_HOST.to_string());
-        conditions.extend(backup_conditions(app, now, schedules));
+        if config.zerobyte.is_some() || config.name() == EXTERNAL {
+            conditions.extend(backup_conditions(app, now, schedules));
+        }
     }
     reconcile(app, now, conditions, &hosts_in_scope, &keys_in_scope);
 }
@@ -711,6 +715,29 @@ mod tests {
         let alert = &alerts(&app)["services|check|Allsky"];
         assert_eq!((alert.severity, alert.title.as_str()), (Severity::Critical, "Allsky is failing"));
         assert!(!alerts(&app).keys().any(|k| k.starts_with("b|")));
+        let restart = |config: Config, started: i64| {
+            let db = db::open(":memory:").expect("db");
+            for alert in db::alerts(&app.db()) {
+                db::save_alert(&db, &alert).expect("save");
+            }
+            let mut next = App::new(config, db);
+            next.started = started;
+            next
+        };
+        let restarted = restart((*app.config()).clone(), 10 * MINUTE);
+        evaluate(&restarted, 11 * MINUTE);
+        assert_eq!(alerts(&restarted)["services|check|Allsky"].state, AlertState::Firing);
+        let mut without = (*app.config()).clone();
+        without.shared.services.clear();
+        let removed = restart(without, 0);
+        evaluate(&removed, 20 * MINUTE);
+        assert_eq!(alerts(&removed)["services|check|Allsky"].state, AlertState::Resolved);
+    }
+
+    #[test]
+    fn a_degraded_run_keeps_a_failing_check_at_its_severity() {
+        let failing = Alert { severity: Severity::Critical, title: "Web is failing".into(), ..Default::default() };
+        assert_eq!(check_alert(CheckStatus::Warning, 1, Some(&failing), "Web", Severity::Critical), Some((Severity::Critical, "Web is failing".into())));
     }
 
     #[test]

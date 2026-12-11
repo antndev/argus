@@ -141,7 +141,7 @@ impl Store {
             store.answered.set_value(ticket);
             match result {
                 Ok(overview) => {
-                    let unlocking = store.locked.get_untracked();
+                    let unlocking = store.locked.get_untracked() || store.offline.get_untracked();
                     if overview.now > 0 {
                         store.skew.set_value(overview.now as f64 - js_sys::Date::now());
                     }
@@ -244,7 +244,7 @@ impl Store {
         false
     }
 
-    fn save_config(&self) {
+    pub fn save_config(&self) {
         let store = *self;
         let (Some(config), Some(version)) = (self.config.get_untracked(), self.saved.with_untracked(|s| s.as_ref().map(|s| s.version.clone()))) else {
             return;
@@ -269,7 +269,12 @@ impl Store {
                     store.save_error.set(None);
                     store.load_config();
                 }
-                Err(failure) => store.save_error.set(Some(failure.to_string())),
+                Err(failure) => {
+                    if failure.status == 0 {
+                        store.offline.set(true);
+                    }
+                    store.save_error.set(Some(failure.to_string()));
+                }
             }
             store.saving.set(false);
         });
@@ -307,6 +312,7 @@ impl Store {
             }
         });
         let store = *self;
+        self.polls.set_value(self.polls.get_value() + 1);
         spawn_local(async move {
             if let Err(failure) = api::send("/api/v1/order", &serde_json::json!({ "hosts": ids })).await {
                 store.notify(format!("Order not saved, {failure}"));

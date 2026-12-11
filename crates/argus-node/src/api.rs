@@ -77,7 +77,6 @@ pub async fn acknowledge(State(app): State<Arc<App>>, Json(form): Json<Acknowled
             return StatusCode::NO_CONTENT;
         }
         alert.acked = Some(now);
-        alert.updated = now;
         if db::save_alert(&db, &alert).is_err() {
             return StatusCode::INTERNAL_SERVER_ERROR;
         }
@@ -231,7 +230,7 @@ pub struct EventsQuery {
     limit: Option<usize>,
 }
 
-pub async fn clear_history(State(app): State<Arc<App>>) -> StatusCode {
+pub async fn clear_history(State(app): State<Arc<App>>, Json(_): Json<Value>) -> StatusCode {
     match db::clear_history(&app.db(), now_ms()) {
         Ok(()) => StatusCode::NO_CONTENT,
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR,

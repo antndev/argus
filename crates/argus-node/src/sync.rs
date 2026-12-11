@@ -5,7 +5,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use argus_link::Link;
-use argus_model::{Alert, AlertState, BackupSchedule, Message, SyncPayload};
+use argus_model::{Alert, BACKUP_HOST, BackupSchedule, Message, SERVICES_HOST, SyncPayload};
 use axum::Json;
 use axum::extract::ws::{self, WebSocket, WebSocketUpgrade};
 use axum::extract::{Request, State};
@@ -47,7 +47,7 @@ fn build(app: &App, now: i64, cursor: i64, with_samples: bool) -> SyncPayload {
     let db = app.db();
     let samples = if with_samples { db::samples_since(&db, &ids, cursor, SAMPLE_LIMIT) } else { Vec::new() };
     SyncPayload {
-        alerts: db::alerts(&db).into_iter().filter(|a| a.state != AlertState::Resolved || a.updated > now - DAY).collect(),
+        alerts: db::alerts(&db),
         events: db::events(&db, 200),
         messages: db::messages(&db).into_iter().filter(|m| m.time > now - DAY).map(|m| Message { delivered: None, ..m }).collect(),
         sent: db::marks(&db, Marks::Sent, now - DAY),
@@ -103,12 +103,17 @@ pub fn merge(app: &App, mut payload: SyncPayload, initiator: bool) {
         db::rename_alert(alert, |name| app.role(name));
     }
     adopt(app, payload.config.clone(), initiator);
+    let config = app.config();
+    let known = |host: &str| host == SERVICES_HOST || host == BACKUP_HOST || config.shared.agents.contains_key(host);
+    payload.alerts.retain(|alert| alert.rule == "node" || known(&alert.host));
+    payload.hosts.retain(|snapshot| known(&snapshot.report.host.id));
+    drop(config);
     app.peer_state().links = payload.links.clone();
     {
         let mut db = app.db();
         let alerts: HashMap<String, Alert> = db::alerts(&db).into_iter().map(|a| (a.key.clone(), a)).collect();
         for alert in &payload.alerts {
-            let local = alerts.get(&alert.key).filter(|local| local.fired_at == alert.fired_at);
+            let local = alerts.get(&alert.key).filter(|local| local.fired_at == alert.fired_at && local.severity == alert.severity);
             if newer(alerts.get(&alert.key), alert, |a| a.updated) {
                 let acked = alert.acked.or(local.and_then(|local| local.acked));
                 let _ = db::save_alert(&db, &Alert { acked, ..alert.clone() });
@@ -156,11 +161,15 @@ pub fn merge(app: &App, mut payload: SyncPayload, initiator: bool) {
     }
 }
 
+fn answers_sync(app: &App) -> bool {
+    app.config().peer.as_ref().is_some_and(|peer| peer.url.is_none())
+}
+
 pub async fn serve(State(app): State<Arc<App>>, request: Request) -> Response {
-    let Some(peer) = app.config().peer.clone() else {
+    if !answers_sync(&app) {
         return StatusCode::NOT_FOUND.into_response();
-    };
-    if !bearer(request.headers()).is_some_and(|token| same_secret(token, &peer.token)) {
+    }
+    if !bearer(request.headers()).is_some_and(|token| trusted(&app, token)) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Ok(body) = axum::body::to_bytes(request.into_body(), MAX_PAYLOAD).await else {
@@ -181,11 +190,11 @@ fn answer(app: &App, payload: SyncPayload) -> SyncPayload {
 }
 
 fn trusted(app: &App, token: &str) -> bool {
-    app.config().peer.as_ref().is_some_and(|peer| same_secret(token, &peer.token))
+    app.config().peer.as_ref().is_some_and(|peer| peer.url.is_none() && same_secret(token, &peer.token))
 }
 
 pub async fn serve_stream(State(app): State<Arc<App>>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
-    if app.config().peer.is_none() {
+    if !answers_sync(&app) {
         return StatusCode::NOT_FOUND.into_response();
     }
     let Some(token) = bearer(&headers).map(str::to_string).filter(|token| trusted(&app, token)) else {
@@ -343,7 +352,7 @@ pub fn run(app: &App, wake: &Receiver<()>) {
 mod tests {
     use super::*;
     use crate::config::{Config, Peer};
-    use argus_model::{AlertState, HostInfo, HostSnapshot, Report, Sample};
+    use argus_model::{AlertState, HostInfo, HostSnapshot, Report, Sample, Severity};
 
     #[test]
     fn syncs_start_five_seconds_after_the_agents() {
@@ -356,6 +365,7 @@ mod tests {
         let mut config = Config::default();
         let url = internal.then(|| "https://external.example.com".to_string());
         config.peer = Some(Peer { legacy_name: None, url, token: "secret-secret-secret".into() });
+        config.shared.agents.insert("v".into(), "token".into());
         App::new(config, db::open(":memory:").expect("db"))
     }
 
@@ -405,7 +415,7 @@ mod tests {
     fn acknowledgements_survive_newer_updates_from_the_owner() {
         let home = app(true);
         let vps = app(false);
-        let firing = Alert { key: "k".into(), state: AlertState::Firing, fired_at: Some(5), ..Default::default() };
+        let firing = Alert { key: "k".into(), host: "v".into(), state: AlertState::Firing, fired_at: Some(5), ..Default::default() };
         db::save_alert(&home.db(), &Alert { acked: Some(9), updated: 9, ..firing.clone() }).expect("acked");
         db::save_alert(&vps.db(), &Alert { detail: "newer".into(), updated: 20, ..firing.clone() }).expect("owner");
         merge(&home, build(&vps, 30, 0, true), true);
@@ -413,18 +423,42 @@ mod tests {
         assert_eq!((merged.detail.as_str(), merged.acked), ("newer", Some(9)));
         merge(&vps, build(&home, 30, 0, false), false);
         assert_eq!(db::alerts(&vps.db()).pop().expect("alert").acked, Some(9));
+        db::save_alert(&vps.db(), &Alert { severity: Severity::Critical, updated: 40, ..firing.clone() }).expect("escalated");
+        merge(&home, build(&vps, 45, 0, true), true);
+        merge(&vps, build(&home, 45, 0, false), false);
+        assert_eq!((db::alerts(&home.db()).pop().expect("alert").acked, db::alerts(&vps.db()).pop().expect("alert").acked), (None, None));
+        db::save_alert(&home.db(), &Alert { acked: Some(9), updated: 9, ..firing.clone() }).expect("acked again");
         db::save_alert(&vps.db(), &Alert { fired_at: Some(50), updated: 60, ..firing }).expect("new incident");
         merge(&home, build(&vps, 70, 0, true), true);
         assert_eq!(db::alerts(&home.db()).pop().expect("alert").acked, None);
     }
 
     #[test]
+    fn alerts_and_hosts_of_removed_agents_stay_gone() {
+        let home = app(true);
+        let vps = app(false);
+        db::save_alert(&vps.db(), &Alert { key: "gone|unreachable|".into(), host: "gone".into(), state: AlertState::Firing, ..Default::default() })
+            .expect("save");
+        db::save_alert(&vps.db(), &Alert { key: "internal|node|".into(), host: "internal".into(), rule: "node".into(), ..Default::default() }).expect("save");
+        vps.put_snapshot(HostSnapshot {
+            report: Report { host: HostInfo { id: "gone".into(), site: "external".into(), ..Default::default() }, ..Default::default() },
+            last_seen: 5,
+        });
+        merge(&home, build(&vps, 30, 0, true), true);
+        assert_eq!(db::alerts(&home.db()).into_iter().map(|a| a.key).collect::<Vec<_>>(), ["internal|node|"]);
+        assert!(home.snapshots().is_empty());
+    }
+
+    #[test]
     fn newer_alerts_win_and_peer_samples_arrive() {
         let home = app(true);
         let vps = app(false);
-        db::save_alert(&home.db(), &Alert { key: "k".into(), state: AlertState::Firing, updated: 10, ..Default::default() }).expect("save");
-        db::save_alert(&vps.db(), &Alert { key: "k".into(), state: AlertState::Resolved, updated: 20, notified_resolve: true, ..Default::default() })
-            .expect("save");
+        db::save_alert(&home.db(), &Alert { key: "k".into(), host: "v".into(), state: AlertState::Firing, updated: 10, ..Default::default() }).expect("save");
+        db::save_alert(
+            &vps.db(),
+            &Alert { key: "k".into(), host: "v".into(), state: AlertState::Resolved, updated: 20, notified_resolve: true, ..Default::default() },
+        )
+        .expect("save");
         let snapshot = HostSnapshot {
             report: Report { host: HostInfo { id: "v".into(), site: "external".into(), ..Default::default() }, ..Default::default() },
             last_seen: 5,

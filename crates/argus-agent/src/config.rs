@@ -107,6 +107,10 @@ impl Config {
         if let Some(check) = config.checks.iter().find(|c| c.name.contains(',')) {
             return Err(format!("check {:?} has a comma in its name", check.name));
         }
+        let mut names = std::collections::HashSet::new();
+        if let Some(check) = config.checks.iter().find(|c| !names.insert(c.name.as_str())) {
+            return Err(format!("check {:?} is defined twice", check.name));
+        }
         if let Some(check) = config.checks.iter().find(|c| matches!(c.severity, Some(Severity::Ok | Severity::Muted))) {
             return Err(format!("check {:?} needs severity warning or critical", check.name));
         }
@@ -241,6 +245,8 @@ mod tests {
         let ping = |severity: &str| Config::parse(&format!("[[checks]]\nname = \"x\"\ntype = \"ping\"\nhost = \"h\"\nseverity = \"{severity}\""));
         assert_eq!(ping("warning").expect("warning").checks[0].severity, Some(Severity::Warning));
         assert!(ping("ok").is_err());
+        let twice = "[[checks]]\nname = \"x\"\ntype = \"ping\"\nhost = \"a\"\n[[checks]]\nname = \"x\"\ntype = \"ping\"\nhost = \"b\"";
+        assert!(Config::parse(twice).is_err());
         assert!(Config::parse("site = \"home\"\n[[checks]]\nname = \"x\"\ntype = \"exec\"\ncommand = []").is_err());
         assert!(Config::parse("site = \"home\"\n[[checks]]\nname = \"x\"\ntype = \"file_age\"\npath = \"/x\"\nmax_age = \"soon\"").is_err());
         let file = |item: &str, fields: &str| Config::parse(&format!("[[files]]\npath = \"/x.json\"\nitem = \"{item}\"\nfields = [{fields}]"));

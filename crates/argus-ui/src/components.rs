@@ -255,10 +255,7 @@ pub fn HostCard(id: String, index: usize) -> impl IntoView {
                     move || disk().map(|(_, v)| v).unwrap_or_default(),
                     disk_over,
                 )}
-                <Show
-                    when=has_heat
-                    fallback=|| view! { <div class="m"><dt>"Temperature"</dt><dd><span class="mv dim">"No sensors"</span></dd></div> }
-                >
+                <Show when=has_heat>
                     {meter(
                         || "Temperature".to_string(),
                         move || heat().map(|(_, v, _)| format::celsius(v)).unwrap_or_default(),
