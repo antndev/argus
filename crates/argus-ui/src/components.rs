@@ -384,7 +384,7 @@ pub fn service_row(severity: Severity, check: CheckResult, runs: Option<AnyView>
         <tr>
             <td class="status"><Pill severity=severity/></td>
             <td><span class="check-name">{check.name.clone()}</span><span class="sub mono clip" title=check.target.clone()>{check.target.clone()}</span></td>
-            <td class="hide-sm"><span class="tag">{check.kind.clone()}</span></td>
+            <td class="hide-sm"><span class="tag">{kind_label(&check)}</span></td>
             {runs.map(|runs| view! { <td>{runs}</td> })}
             <td><span class="msg" title=check.message.clone()>{check.message.clone()}</span></td>
             {history.map(|history| view! { <td>{history}</td> })}
@@ -425,7 +425,7 @@ pub fn ServiceList() -> impl IntoView {
                             <li title=format!("{} on {}", check.message, row.runner)>
                                 {sev_icon(severity)}
                                 <span class="svc-name">{check.name.clone()}</span>
-                                <span class="tag">{check.kind.clone()}</span>
+                                <span class="tag">{kind_label(&check)}</span>
                                 <span class="svc-result">{check.latency_ms.map(format::latency).unwrap_or_default()}</span>
                             </li>
                         }
@@ -551,4 +551,8 @@ pub fn uptime_strip(history: Option<Vec<Option<f64>>>) -> AnyView {
         </span>
     }
     .into_any()
+}
+
+fn kind_label(check: &CheckResult) -> String {
+    if check.kind == "http" && check.target.starts_with("https://") { "https".to_string() } else { check.kind.clone() }
 }
