@@ -648,6 +648,7 @@ h3 {
 }
 
 .alert-row {
+  position: relative;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   gap: 12px;
@@ -663,6 +664,27 @@ h3 {
 .ar-host {
   font-weight: 600;
   margin-right: 8px;
+}
+
+.ar-open {
+  color: inherit;
+  text-decoration: none;
+}
+
+.ar-open::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+
+.alert-row:has(.ar-open):hover {
+  background: var(--hover);
+}
+
+.alert-row .btn {
+  position: relative;
+  z-index: 1;
 }
 
 .ar-meta {

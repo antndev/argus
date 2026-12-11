@@ -323,11 +323,18 @@ fn alert_row(store: Store, key: String, link: bool, acknowledge: bool) -> impl I
         SERVICES_HOST => "Service".to_string(),
         host => host.to_string(),
     };
+    let open = acknowledge && store.host(&host).is_some();
+    let open_link = host_link.clone();
     let content = move || {
+        let name = if open {
+            view! { <a class="ar-host ar-open" href=open_link>{source}</a> }.into_any()
+        } else {
+            view! { <span class="ar-host">{source}</span> }.into_any()
+        };
         view! {
             {move || sev_icon(severity())}
             <div class="ar-body">
-                <div><span class="ar-host">{source}</span>{move || alert.with(|alert| alert.title.clone())}</div>
+                <div>{name}{move || alert.with(|alert| alert.title.clone())}</div>
                 {detail}
                 <div class="ar-meta">{age}</div>
             </div>
